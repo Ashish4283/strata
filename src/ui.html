@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strata</title>
+<style>
+:root{--bg:#0f1115;--panel:#171a21;--line:#262b36;--text:#e6e8ee;--muted:#8b93a7;--acc:#6ea8fe;--err:#ff8a80;--ok:#7dd3a0}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text);display:grid;grid-template-columns:240px 1fr;grid-template-rows:auto 1fr;height:100vh}
+header{grid-column:1/3;display:flex;gap:18px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+header b{font-size:16px;letter-spacing:.5px}
+#stats{display:flex;gap:16px;color:var(--muted);font-size:12.5px;flex-wrap:wrap}
+#stats span b{color:var(--text);font-weight:600}
+aside{border-right:1px solid var(--line);overflow:auto;padding:10px}
+aside h3{font-size:11px;text-transform:uppercase;color:var(--muted);margin:12px 6px 6px;letter-spacing:.6px}
+.coll{padding:7px 9px;border-radius:6px;cursor:pointer;display:flex;justify-content:space-between}
+.coll:hover{background:#1f2430}.coll.on{background:#24304a}
+.coll small{color:var(--muted)}
+main{overflow:auto;padding:14px 18px}
+nav{display:flex;gap:4px;margin-bottom:12px;border-bottom:1px solid var(--line)}
+nav button{background:none;border:0;color:var(--muted);padding:8px 12px;cursor:pointer;border-bottom:2px solid transparent;font:inherit}
+nav button.on{color:var(--text);border-color:var(--acc)}
+.tab{display:none}.tab.on{display:block}
+input,select,textarea,button.b{background:#11141a;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit}
+textarea{width:100%;font-family:ui-monospace,Consolas,monospace;font-size:12.5px}
+button.b{cursor:pointer;background:#1d2533}button.b:hover{border-color:var(--acc)}
+button.p{background:#2b4f8a;border-color:#2b4f8a}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}
+table{border-collapse:collapse;width:100%;margin-top:10px;font-size:13px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:500;position:sticky;top:0;background:var(--bg)}
+td.j{font-family:ui-monospace,Consolas,monospace;font-size:12px;max-width:640px;white-space:pre-wrap;word-break:break-word}
+tr.click{cursor:pointer}tr.click:hover{background:#161b25}
+.muted{color:var(--muted)}.err{color:var(--err)}.ok{color:var(--ok)}
+#msg{min-height:20px;margin:6px 0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;margin:10px 0}
+#console{height:260px;overflow:auto;background:#0b0d11;border:1px solid var(--line);border-radius:6px;padding:8px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;white-space:pre-wrap}
+</style>
+</head>
+<body>
+<header><b>Strata</b><div id="stats"></div></header>
+<aside>
+  <h3>Collections</h3><div id="colls"></div>
+  <div class="row" style="margin:10px 6px"><input id="newColl" placeholder="new collection" style="width:130px"><button class="b" onclick="newColl()">Add</button></div>
+  <h3>RAM store</h3><div class="coll" onclick="tab('kv')">Keys <small id="kvcount"></small></div>
+</aside>
+<main>
+  <nav>
+    <button data-t="browse" class="on" onclick="tab('browse')">Documents</button>
+    <button data-t="query" onclick="tab('query')">Query</button>
+    <button data-t="vector" onclick="tab('vector')">Vector search</button>
+    <button data-t="edit" onclick="tab('edit')">Edit</button>
+    <button data-t="history" onclick="tab('history')">History</button>
+    <button data-t="kv" onclick="tab('kv')">Key-value</button>
+  </nav>
+  <div id="msg"></div>
+
+  <section class="tab on" id="t-browse">
+    <div class="row"><span id="bTitle" class="muted">Pick a collection</span>
+      <span style="flex:1"></span>
+      <button class="b" onclick="page(-1)">Prev</button><button class="b" onclick="page(1)">Next</button>
+      <button class="b" onclick="newIndex()">Add index</button></div>
+    <div id="bIdx" class="muted"></div>
+    <div id="bRows"></div>
+  </section>
+
+  <section class="tab" id="t-query">
+    <div id="filters"></div>
+    <div class="row"><button class="b" onclick="addFilter()">+ Filter</button>
+      <label>Limit <input id="qLimit" type="number" value="100" style="width:80px"></label>
+      <button class="b p" onclick="runFind()">Run</button><span id="qTime" class="muted"></span></div>
+    <div id="qRows"></div>
+  </section>
+
+  <section class="tab" id="t-vector">
+    <div class="row"><label>Vector field <input id="vPath" value="embedding"></label>
+      <label>k <input id="vK" type="number" value="5" style="width:70px"></label></div>
+    <textarea id="vVec" rows="3" placeholder="[0.1, 0.2, 0.3]"></textarea>
+    <p class="muted">Filters from the Query tab are applied too.</p>
+    <div class="row"><button class="b p" onclick="runNearest()">Search</button><span id="vTime" class="muted"></span></div>
+    <div id="vRows"></div>
+  </section>
+
+  <section class="tab" id="t-edit">
+    <div class="row"><label>Id <input id="eId" type="number" style="width:110px" placeholder="new"></label>
+      <button class="b" onclick="loadDoc()">Load</button>
+      <span style="flex:1"></span>
+      <button class="b p" onclick="saveDoc()">Save</button>
+      <button class="b" onclick="delDoc()">Delete</button></div>
+    <textarea id="eDoc" rows="18" placeholder='{"name": "Ada", "age": 36}'></textarea>
+    <p class="muted">Leave the id empty to insert. A JSON array inserts many documents at once.</p>
+  </section>
+
+  <section class="tab" id="t-history">
+    <div class="row"><label>Id <input id="hId" type="number" style="width:110px"></label>
+      <button class="b" onclick="loadHistory()">Show versions</button>
+      <label>As of seq <input id="hSeq" type="number" style="width:110px"></label>
+      <button class="b" onclick="loadAsOf()">Show</button></div>
+    <div id="hRows"></div>
+  </section>
+
+  <section class="tab" id="t-kv">
+    <div class="card">
+      <div class="row"><input id="kvCmd" style="flex:1" placeholder="SET user:1 Ada EX 60   ·   INCR visits   ·   HSET h f v   ·   DOC.GET people 1" onkeydown="if(event.key==='Enter')kvRun()">
+        <button class="b p" onclick="kvRun()">Run</button></div>
+      <div id="console"></div>
+    </div>
+    <div class="row"><input id="kvPat" value="*" style="width:200px"><button class="b" onclick="kvKeys()">List keys</button>
+      <button class="b" onclick="kvSend(['SAVE']).then(kvKeys)">Save to disk now</button>
+      <span class="muted">Also on the Redis port: redis-cli -p 6380</span></div>
+    <div id="kvRows"></div>
+  </section>
+</main>
+<script>
+let coll=null, after=[], cursor=null;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function msg(t,cls){$('msg').innerHTML=t?`<span class="${cls||''}">${esc(t)}</span>`:''}
+async function api(path,body){
+  const r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const j=await r.json(); if(!r.ok) throw new Error(j.error||r.status); return j;
+}
+function tab(t){document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
+  document.querySelectorAll('.tab').forEach(s=>s.classList.toggle('on',s.id==='t-'+t)); msg(''); if(t==='kv')kvKeys();}
+function fmtBytes(n){return n>1e6?(n/1e6).toFixed(1)+' MB':n>1e3?(n/1e3).toFixed(1)+' KB':n+' B'}
+async function stats(){try{const s=await api('/api/stats');
+  $('stats').innerHTML=[['documents',s.documents],['versions',s.versions],['seq',s.seq],['log',fmtBytes(s.log_bytes)],['snapshot',fmtBytes(s.snap_bytes)],
+   ['RAM keys',s.kv_keys],['cached docs',s.cached_docs],['cache hits',s.cache_hits]].map(([k,v])=>`<span>${k} <b>${esc(v)}</b></span>`).join('');
+  $('kvcount').textContent=s.kv_keys;}catch(e){$('stats').textContent='server unreachable'}}
+async function colls(){const c=await api('/api/collections');
+  $('colls').innerHTML=c.filter(x=>x.name!=='_kv'||true).map(x=>`<div class="coll ${x.name===coll?'on':''}" data-n="${esc(x.name)}"><span>${esc(x.name)}</span><small>${x.count}</small></div>`).join('')||'<p class="muted" style="margin:6px">No collections yet</p>';
+  document.querySelectorAll('#colls .coll').forEach(d=>d.onclick=()=>pick(d.dataset.n));
+  const cur=c.find(x=>x.name===coll); $('bIdx').textContent=cur?(cur.indexes.length?'Indexes: '+cur.indexes.join(', '):'No indexes'):'';}
+function newColl(){const n=$('newColl').value.trim(); if(!n)return; coll=n; after=[]; cursor=null; $('newColl').value='';
+  $('bTitle').textContent=n+' (empty until you insert a document)'; tab('edit'); $('eId').value=''; $('eDoc').value='{\n  \n}';}
+async function pick(n){coll=n; after=[]; cursor=null; tab('browse'); await colls(); await browse();}
+function table(rows,extra){if(!rows.length)return '<p class="muted">No documents</p>';
+  return `<table><tr><th>id</th>${extra?'<th>'+extra+'</th>':''}<th>document</th></tr>`+rows.map(r=>
+   `<tr class="click" onclick="openDoc(${r.id})"><td>${r.id}</td>${extra?'<td>'+(+r.score).toFixed(4)+'</td>':''}<td class="j">${esc(JSON.stringify(r.doc))}</td></tr>`).join('')+'</table>';}
+async function browse(){if(!coll)return; try{const rows=await api(`/api/list?coll=${encodeURIComponent(coll)}&limit=50${cursor!=null?'&after='+cursor:''}`);
+  $('bTitle').textContent=coll; $('bRows').innerHTML=table(rows); browse.last=rows;}catch(e){msg(e.message,'err')}}
+function page(d){if(d>0){const r=browse.last||[]; if(r.length<50)return; after.push(cursor); cursor=r[r.length-1].id;} else {if(!after.length)return; cursor=after.pop();} browse();}
+async function newIndex(){if(!coll)return; const p=prompt('JSON path to index (for example age or address.city)'); if(!p)return;
+  try{await api('/api/index',{coll,path:p}); msg('Index created on '+p,'ok'); colls();}catch(e){msg(e.message,'err')}}
+function openDoc(id){tab('edit'); $('eId').value=id; loadDoc();}
+function addFilter(p,o,v){const d=document.createElement('div'); d.className='row filter';
+  d.innerHTML=`<input class="fp" placeholder="path, e.g. age" value="${esc(p||'')}"><select class="fo">${['=','!=','>','>=','<','<=','contains'].map(x=>`<option ${x===o?'selected':''}>${esc(x)}</option>`).join('')}</select><input class="fv" placeholder='value (JSON or text)' value="${esc(v||'')}"><button class="b" onclick="this.parentNode.remove()">×</button>`;
+  $('filters').appendChild(d);}
+function parseVal(s){try{return JSON.parse(s)}catch{return s}}
+function filters(){return [...document.querySelectorAll('.filter')].map(d=>({path:d.querySelector('.fp').value.trim(),op:d.querySelector('.fo').value,value:parseVal(d.querySelector('.fv').value)})).filter(f=>f.path);}
+async function runFind(){if(!coll)return msg('Pick a collection first','err'); try{const r=await api('/api/find',{coll,filters:filters(),limit:+$('qLimit').value||100});
+  $('qRows').innerHTML=table(r.rows); $('qTime').textContent=`${r.rows.length} rows · ${r.ms} ms`;}catch(e){msg(e.message,'err')}}
+async function runNearest(){if(!coll)return msg('Pick a collection first','err'); let v; try{v=JSON.parse($('vVec').value)}catch{return msg('The vector must be a JSON array of numbers','err')}
+  try{const r=await api('/api/nearest',{coll,path:$('vPath').value.trim(),vector:v,k:+$('vK').value||5,filters:filters()});
+  $('vRows').innerHTML=table(r.rows,'similarity'); $('vTime').textContent=`${r.rows.length} rows · ${r.ms} ms`;}catch(e){msg(e.message,'err')}}
+async function loadDoc(){const id=$('eId').value; if(!coll||id==='')return; try{const r=await api(`/api/doc?coll=${encodeURIComponent(coll)}&id=${id}`); $('eDoc').value=JSON.stringify(r.doc,null,2);}catch(e){msg(e.message,'err')}}
+async function saveDoc(){if(!coll)return msg('Pick or add a collection first','err'); let doc; try{doc=JSON.parse($('eDoc').value)}catch(e){return msg('Not valid JSON: '+e.message,'err')}
+  const id=$('eId').value; try{ if(id===''){const r=await api('/api/insert',{coll,doc}); if(r.ids)msg(`Inserted ${r.ids.length} documents`,'ok'); else{$('eId').value=r.id; msg('Inserted as id '+r.id,'ok');}}
+  else{await api('/api/update',{coll,id:+id,doc}); msg('Saved a new version of '+id,'ok');} colls(); stats();}catch(e){msg(e.message,'err')}}
+async function delDoc(){const id=$('eId').value; if(!coll||id===''||!confirm('Delete document '+id+'? Its history is kept until compaction.'))return;
+  try{const r=await api('/api/delete',{coll,id:+id}); msg(r.deleted?'Deleted':'Nothing to delete',r.deleted?'ok':'err'); colls(); stats();}catch(e){msg(e.message,'err')}}
+async function loadHistory(){const id=$('hId').value; if(!coll||id==='')return; try{const h=await api(`/api/history?coll=${encodeURIComponent(coll)}&id=${id}`);
+  $('hRows').innerHTML=h.length?'<table><tr><th>seq</th><th>version</th></tr>'+h.map(v=>`<tr><td>${v.seq}</td><td class="j">${v.doc===null?'<span class="err">deleted</span>':esc(JSON.stringify(v.doc,null,1))}</td></tr>`).join('')+'</table>':'<p class="muted">No history</p>';}catch(e){msg(e.message,'err')}}
+async function loadAsOf(){const id=$('hId').value,s=$('hSeq').value; if(!coll||id===''||s==='')return; try{const r=await api(`/api/asof?coll=${encodeURIComponent(coll)}&id=${id}&seq=${s}`);
+  $('hRows').innerHTML=`<div class="card"><b>As of seq ${esc(s)}</b><pre class="j">${r.doc===null?'did not exist':esc(JSON.stringify(r.doc,null,2))}</pre></div>`;}catch(e){msg(e.message,'err')}}
+function words(s){const out=[];const re=/"((?:[^"\\]|\\.)*)"|(\S+)/g;let m;while((m=re.exec(s)))out.push(m[1]!==undefined?m[1].replace(/\\"/g,'"'):m[2]);return out}
+function kvSend(cmd){return api('/api/kv',{cmd})}
+async function kvRun(){const line=$('kvCmd').value.trim(); if(!line)return; const c=$('console');
+  try{const r=await kvSend(words(line)); c.textContent+='> '+line+'\n'+JSON.stringify(r.result,null,1)+'\n';}catch(e){c.textContent+='> '+line+'\n(error) '+e.message+'\n';}
+  c.scrollTop=c.scrollHeight; $('kvCmd').value=''; kvKeys(); stats();}
+async function kvKeys(){try{const k=await api('/api/kv/keys?pattern='+encodeURIComponent($('kvPat').value||'*'));
+  $('kvRows').innerHTML=k.length?'<table><tr><th>key</th><th>type</th><th>expires in</th><th>value</th></tr>'+k.map(x=>`<tr><td>${esc(x.key)}</td><td>${x.type}</td><td>${x.ttl_ms<0?'never':(x.ttl_ms/1000).toFixed(1)+' s'}</td><td class="j">${esc(JSON.stringify(x.value))}</td></tr>`).join('')+'</table>':'<p class="muted">No keys</p>';}catch(e){msg(e.message,'err')}}
+addFilter(); stats(); colls(); setInterval(stats,3000);
+</script>
+</body>
+</html>

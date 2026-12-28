@@ -1,0 +1,19 @@
+[package]
+name = "strata"
+version = "0.1.0"
+edition = "2021"
+description = "Creative4AI Strata: an AI-native document database, written from scratch"
+license = "UNLICENSED"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "strata"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true

@@ -1,0 +1,50 @@
+# Creative4AI Strata (prototype 0.2)
+
+An AI-native document database written from scratch in Rust, with no third-party crates.
+Design: the "Creative4AI Strata: design document" (this is an early cut of milestones M1–M3).
+
+## What works today
+- **Own JSON engine**: strict parser (escapes, surrogate pairs, depth limit), compact writer, paths like `a.b[2].c`.
+- **Write-ahead log** with a CRC-32 per record; every change is logged (and fsynced) before it is applied.
+- **Crash recovery**: a torn or corrupt record at the end of the log is detected and cut off, never served.
+- **Versioned documents**: every version kept; `history` and `asof` read the past (back to the last compaction).
+- **Secondary indexes** on any JSON path (equality and range), kept in step with updates and deletes.
+- **Queries**: `= != > >= < <= contains` (strings and arrays), combined with `and`.
+- **Vector search**: exact cosine top-k, optionally filtered in the same query.
+- **Compaction**: atomic snapshot + empty log; ids are never reused.
+- **Durability modes**: `Always` (fsync each write, default), `Flush`, `Manual`.
+
+## Build and run
+```
+cargo test --release           # 11 tests: JSON, CRC, reopen, torn tail, corruption, time travel, indexes, vectors, compaction
+cargo build --release
+target/release/strata ./data   # interactive shell; `help` lists commands
+target/release/strata ./data -c bench 100000
+```
+
+## First benchmark (laptop, release build, 100,000 docs with 32-d vectors)
+| Operation | Result |
+|---|---|
+| Insert, fsync every 1,000 docs | ~86,000 docs/s |
+| Point read by id | ~0.3 µs |
+| Indexed filter (country = IN and score > 90) | ~10 ms for 2,000 rows |
+| Filtered vector top-10 (exact scan over 20,000) | ~30 ms |
+| Reopen and replay the log | ~0.4 s |
+
+## New in 0.2
+- **Documents live on disk.** RAM holds only an index of where each version sits; bodies are read from the snapshot or log on demand.
+- **RAM key-value store (Redis-style):** strings, counters, lists, hashes, expiry (`EX`/`PX`/`EXPIRE`/`TTL`), `KEYS` with patterns.
+  Saved into the database (collection `_kv`) every 10 s when changed and on `SAVE`; reloaded at start.
+- **Document cache** in RAM in front of disk reads (`--cache` documents, default 100,000).
+- **`strata serve <dir>`** starts two ports on 127.0.0.1:
+  - `http://127.0.0.1:7070/` web UI: collections, browse, query builder, vector search, editor, history / as-of, key-value console.
+    The same port serves a JSON API (`/api/stats`, `/api/collections`, `/api/list`, `/api/doc`, `/api/history`, `/api/asof`,
+    `POST /api/insert|update|delete|index|find|nearest|compact|kv`, `/api/kv/keys`).
+  - `6380` speaks the Redis protocol, so `redis-cli -p 6380` and Redis client libraries work.
+    Bridge commands reach the documents: `DOC.GET coll id` (through the cache), `DOC.INSERT coll {json}`,
+    `DOC.FIND coll path op value ... LIMIT n`, `DOC.DEL coll id`, `DOC.COLLECTIONS`.
+- There is no sign-in yet: keep it on 127.0.0.1.
+
+## Not yet (next milestones)
+Single writer, no MVCC transactions, no sign-in or TLS, exact (not approximate) vector search, no replication,
+key-value store is in RAM between saves (up to 10 s of key writes can be lost in a crash).

@@ -1,0 +1,176 @@
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::PathBuf;
+use strata::{Db, Durability, Filter, Op, Value};
+
+fn tmp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("strata-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+fn j(s: &str) -> Value {
+    Value::parse(s).unwrap()
+}
+
+#[test]
+fn survives_reopen() {
+    let d = tmp("reopen");
+    {
+        let mut db = Db::open(&d).unwrap();
+        let a = db.insert("cases", j(r#"{"court":"Bombay HC","n":1}"#)).unwrap();
+        db.insert("cases", j(r#"{"court":"Delhi HC","n":2}"#)).unwrap();
+        db.update("cases", a, j(r#"{"court":"Bombay HC","n":10}"#)).unwrap();
+        db.delete("cases", 1).unwrap();
+    }
+    let db = Db::open(&d).unwrap();
+    assert_eq!(db.get("cases", 0).unwrap(), Some(j(r#"{"court":"Bombay HC","n":10}"#)));
+    assert_eq!(db.get("cases", 1).unwrap(), None);
+    assert_eq!(db.stats().documents, 1);
+}
+
+#[test]
+fn torn_tail_is_cut_off_and_earlier_data_kept() {
+    let d = tmp("torn");
+    {
+        let mut db = Db::open(&d).unwrap();
+        for i in 0..10 {
+            db.insert("t", j(&format!(r#"{{"i":{i}}}"#))).unwrap();
+        }
+    }
+    // Simulate a crash mid-write: half a record at the end of the log.
+    let log = d.join("strata.log");
+    let full = std::fs::read(&log).unwrap();
+    let mut f = OpenOptions::new().append(true).open(&log).unwrap();
+    f.write_all(&full[..full.len() / 20]).unwrap();
+    drop(f);
+    let mut db = Db::open(&d).unwrap();
+    assert!(db.stats().recovered_torn_tail);
+    assert_eq!(db.stats().documents, 10);
+    // Writing after recovery works and survives another reopen.
+    db.insert("t", j(r#"{"i":10}"#)).unwrap();
+    drop(db);
+    let db = Db::open(&d).unwrap();
+    assert_eq!(db.stats().documents, 11);
+    assert!(!db.stats().recovered_torn_tail);
+}
+
+#[test]
+fn corrupt_byte_stops_replay_at_that_record() {
+    let d = tmp("corrupt");
+    {
+        let mut db = Db::open(&d).unwrap();
+        for i in 0..5 {
+            db.insert("t", j(&format!(r#"{{"i":{i}}}"#))).unwrap();
+        }
+    }
+    let log = d.join("strata.log");
+    let mut bytes = std::fs::read(&log).unwrap();
+    let last = bytes.len() - 3;
+    bytes[last] ^= 0xFF; // flip a bit inside the last record
+    std::fs::write(&log, bytes).unwrap();
+    let db = Db::open(&d).unwrap();
+    assert!(db.stats().recovered_torn_tail);
+    assert_eq!(db.stats().documents, 4, "the damaged record is never served");
+}
+
+#[test]
+fn time_travel_and_history() {
+    let d = tmp("asof");
+    let mut db = Db::open(&d).unwrap();
+    let id = db.insert("p", j(r#"{"v":1}"#)).unwrap();
+    let s1 = db.seq();
+    db.update("p", id, j(r#"{"v":2}"#)).unwrap();
+    db.delete("p", id).unwrap();
+    assert_eq!(db.as_of("p", id, s1).unwrap(), Some(j(r#"{"v":1}"#)));
+    assert_eq!(db.as_of("p", id, s1 + 1).unwrap(), Some(j(r#"{"v":2}"#)));
+    assert_eq!(db.get("p", id).unwrap(), None);
+    assert_eq!(db.history("p", id).unwrap().len(), 3);
+}
+
+#[test]
+fn indexed_and_scanned_find_agree() {
+    let d = tmp("find");
+    let mut db = Db::open_with(&d, Durability::Manual).unwrap();
+    let docs: Vec<Value> = (0..500)
+        .map(|i| j(&format!(r#"{{"country":"{}","score":{},"tags":["a{}"],"name":"Lead {i}"}}"#, ["US", "UK", "IN"][i % 3], i % 50, i % 7)))
+        .collect();
+    db.insert_many("leads", docs).unwrap();
+    let f = [Filter::new("country", Op::Eq, j(r#""IN""#)), Filter::new("score", Op::Ge, j("40"))];
+    let scanned: Vec<u64> = db.find("leads", &f, usize::MAX).unwrap().into_iter().map(|(id, _)| id).collect();
+    db.create_index("leads", "country").unwrap();
+    db.create_index("leads", "score").unwrap();
+    let indexed: Vec<u64> = db.find("leads", &f, usize::MAX).unwrap().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(scanned, indexed);
+    assert!(!indexed.is_empty());
+    // Index follows updates.
+    let first = indexed[0];
+    db.update("leads", first, j(r#"{"country":"DE","score":1}"#)).unwrap();
+    assert!(!db.find("leads", &f, usize::MAX).unwrap().iter().any(|(id, _)| *id == first));
+    // contains on arrays and strings
+    assert!(!db.find("leads", &[Filter::new("tags", Op::Contains, j(r#""a3""#))], 10).unwrap().is_empty());
+    assert!(!db.find("leads", &[Filter::new("name", Op::Contains, j(r#""lead 49""#))], 10).unwrap().is_empty());
+}
+
+#[test]
+fn nearest_with_filter() {
+    let d = tmp("vec");
+    let mut db = Db::open(&d).unwrap();
+    db.insert("m", j(r#"{"k":"x","e":[1,0,0]}"#)).unwrap();
+    db.insert("m", j(r#"{"k":"y","e":[0.9,0.1,0]}"#)).unwrap();
+    db.insert("m", j(r#"{"k":"x","e":[0,1,0]}"#)).unwrap();
+    let hits = db.nearest("m", "e", &[1.0, 0.0, 0.0], 2, &[]).unwrap();
+    assert_eq!(hits.iter().map(|h| h.0).collect::<Vec<_>>(), vec![0, 1]);
+    let hits = db.nearest("m", "e", &[1.0, 0.0, 0.0], 2, &[Filter::new("k", Op::Eq, j(r#""x""#))]).unwrap();
+    assert_eq!(hits.iter().map(|h| h.0).collect::<Vec<_>>(), vec![0, 2]);
+}
+
+#[test]
+fn compaction_keeps_state_and_ids() {
+    let d = tmp("compact");
+    {
+        let mut db = Db::open(&d).unwrap();
+        db.create_index("c", "k").unwrap();
+        for i in 0..20 {
+            db.insert("c", j(&format!(r#"{{"k":{i}}}"#))).unwrap();
+        }
+        db.delete("c", 19).unwrap();
+        db.compact().unwrap();
+        db.insert("c", j(r#"{"k":100}"#)).unwrap(); // after compaction: goes to the new log
+    }
+    let mut db = Db::open(&d).unwrap();
+    assert_eq!(db.stats().documents, 20);
+    assert_eq!(db.get("c", 20).unwrap(), Some(j(r#"{"k":100}"#)), "deleted id 19 is not reused");
+    assert_eq!(db.find("c", &[Filter::new("k", Op::Eq, j("5"))], 10).unwrap().len(), 1);
+    assert_eq!(db.collections()[0].2, vec!["k".to_string()]);
+    let id = db.insert("c", j(r#"{"k":101}"#)).unwrap();
+    assert_eq!(id, 21);
+}
+
+#[test]
+fn rejects_bad_input() {
+    let d = tmp("bad");
+    let mut db = Db::open(&d).unwrap();
+    assert!(db.insert("c", j("[1,2]")).is_err());
+    assert!(db.insert("bad name", j("{}")).is_err());
+    assert!(db.update("c", 99, j("{}")).is_err());
+}
+
+#[test]
+fn reads_come_from_disk_after_reopen_and_compaction() {
+    let d = tmp("disk");
+    {
+        let mut db = Db::open(&d).unwrap();
+        let big = "x".repeat(10_000);
+        let docs: Vec<Value> = (0..300).map(|i| j(&format!(r#"{{"i":{i},"pad":"{big}"}}"#))).collect();
+        db.insert_many("big", docs).unwrap();
+        db.update("big", 7, j(r#"{"i":7,"pad":"changed"}"#)).unwrap();
+        db.compact().unwrap();
+        db.update("big", 8, j(r#"{"i":8,"pad":"after"}"#)).unwrap();
+        assert_eq!(db.get("big", 7).unwrap().unwrap().get("pad"), Some(&j(r#""changed""#)));
+    }
+    let db = Db::open(&d).unwrap();
+    assert_eq!(db.get("big", 8).unwrap().unwrap().get("pad"), Some(&j(r#""after""#)));
+    assert_eq!(db.get("big", 299).unwrap().unwrap().get("i"), Some(&j("299")));
+    assert!(db.stats().snap_bytes > 3_000_000);
+}
