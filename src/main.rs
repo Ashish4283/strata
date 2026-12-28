@@ -16,6 +16,9 @@ Commands (JSON is written inline):
           ops: = != > >= < <= contains        e.g. find cases court = \"Bombay HC\"
   nearest <coll> <path> <k> <json-vector> [where <path> <op> <value> [and ...]]
   index   <coll> <path>                       secondary index on a JSON path
+  vindex  <coll> <path>                       vector index (HNSW) on a field of number arrays
+  tindex  <coll> <path>                       text index (BM25 + built-in embeddings)
+  search  <coll> <path> <words...>            hybrid text search on a text-indexed field
   history <coll> <id>                         every kept version with its seq
   asof    <coll> <id> <seq>                   the document as it was at seq
   list                                        collections, sizes, indexes
@@ -181,12 +184,26 @@ fn exec(db: &mut Db, line: &str) -> Result<(), String> {
             let id = id_arg(w.get(1))?;
             println!("{}", if db.delete(w[0], id).map_err(e)? { "deleted" } else { "(none)" });
         }
-        "index" | "vindex" => {
+        "search" => {
+            // search <coll> <path> <words...>
+            let (w, q) = words(rest, 2);
+            if w.len() < 2 || q.trim().is_empty() {
+                return Err("search <coll> <path> <query words>".into());
+            }
+            for (id, score, d) in db.search(w[0], w[1], q.trim(), 10, strata::SearchMode::Hybrid, None, &[]).map_err(e)? {
+                println!("{id}\t{score:.4}\t{}", d.to_json());
+            }
+        }
+        "index" | "vindex" | "tindex" => {
             let (w, _) = words(rest, 2);
             if w.len() < 2 {
-                return Err("index|vindex <coll> <path>".into());
+                return Err("index|vindex|tindex <coll> <path>".into());
             }
-            if cmd[0] == "vindex" { db.create_vector_index(w[0], w[1]).map_err(e)?; } else { db.create_index(w[0], w[1]).map_err(e)?; }
+            match cmd[0] {
+                "vindex" => db.create_vector_index(w[0], w[1]).map_err(e)?,
+                "tindex" => db.create_text_index(w[0], w[1]).map_err(e)?,
+                _ => db.create_index(w[0], w[1]).map_err(e)?,
+            }
             println!("ok");
         }
         "find" => {

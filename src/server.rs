@@ -5,7 +5,7 @@
 //!     client library can talk to it. `DOC.*` commands reach the on-disk documents.
 //! Both share one `Store`, so a key set over RESP is visible in the UI and vice versa.
 
-use crate::db::{Db, Filter, Op};
+use crate::db::{Db, Filter, Op, SearchMode, Write as DbWrite};
 use crate::json::Value;
 use crate::kv::{DocCache, Item, Kv};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -543,7 +543,9 @@ fn api(req: &Request, s: &Shared) -> ApiResult {
         ("POST", "/api/index") => {
             let b = body()?;
             let (c, p) = (field_str(&b, "coll")?, field_str(&b, "path")?);
-            if matches!(b.get("vector"), Some(Value::Bool(true))) {
+            if matches!(b.get("text"), Some(Value::Bool(true))) {
+                st.db.create_text_index(&c, &p).map_err(ioe)?;
+            } else if matches!(b.get("vector"), Some(Value::Bool(true))) {
                 st.db.create_vector_index(&c, &p).map_err(ioe)?;
             } else {
                 st.db.create_index(&c, &p).map_err(ioe)?;
@@ -576,6 +578,52 @@ fn api(req: &Request, s: &Shared) -> ApiResult {
                     .map(|(id, score, d)| obj(vec![("id", Value::Num(id as f64)), ("score", Value::Num(score as f64)), ("doc", d)]))
                     .collect()
             };
+            Ok(obj(vec![("rows", Value::Arr(rows)), ("ms", Value::Num((t.elapsed().as_secs_f64() * 1e5).round() / 100.0))]))
+        }
+        ("POST", "/api/batch") => {
+            // {"writes":[{"op":"insert","coll":..,"doc":..},{"op":"update","coll":..,"id":..,"doc":..},{"op":"delete","coll":..,"id":..}]}
+            let b = body()?;
+            let Some(Value::Arr(ws)) = b.get("writes") else { return Err(bad("'writes' (array) is required")) };
+            let mut writes = Vec::with_capacity(ws.len());
+            for w in ws {
+                let coll = field_str(w, "coll")?;
+                let doc = || w.get("doc").cloned().ok_or_else(|| bad("'doc' is required"));
+                writes.push(match field_str(w, "op")?.as_str() {
+                    "insert" => DbWrite::Insert { coll, doc: doc()? },
+                    "update" => DbWrite::Update { id: field_id(w, "id")?, coll, doc: doc()? },
+                    "delete" => DbWrite::Delete { id: field_id(w, "id")?, coll },
+                    o => return Err(bad(format!("unknown op {o}: use insert, update or delete"))),
+                });
+            }
+            let ids = st.db.write_batch(writes).map_err(ioe)?;
+            st.cache.clear();
+            Ok(obj(vec![("ids", Value::Arr(ids.into_iter().map(|i| i.map(|i| Value::Num(i as f64)).unwrap_or(Value::Null)).collect()))]))
+        }
+        ("POST", "/api/search") => {
+            // {"coll","path","query","k","mode":"hybrid|keyword|semantic","vector_path","vector","filters"}
+            let b = body()?;
+            let (c, p, q) = (field_str(&b, "coll")?, field_str(&b, "path")?, field_str(&b, "query")?);
+            let k = b.get("k").and_then(|x| x.as_f64()).map(|x| x.max(1.0) as usize).unwrap_or(10).min(1000);
+            let mode = match b.get("mode") {
+                None | Some(Value::Null) => SearchMode::Hybrid,
+                Some(Value::Str(m)) if m == "hybrid" => SearchMode::Hybrid,
+                Some(Value::Str(m)) if m == "keyword" => SearchMode::Keyword,
+                Some(Value::Str(m)) if m == "semantic" => SearchMode::Semantic,
+                _ => return Err(bad("'mode' is hybrid, keyword or semantic")),
+            };
+            let mut fs = Vec::new();
+            if let Some(Value::Arr(list)) = b.get("filters") {
+                for f in list {
+                    let path = field_str(f, "path")?;
+                    let op = f.get("op").and_then(|o| if let Value::Str(o) = o { Op::parse(o) } else { None }).ok_or_else(|| bad("filter 'op' must be one of = != > >= < <= contains"))?;
+                    fs.push(Filter::new(&path, op, f.get("value").cloned().unwrap_or(Value::Null)));
+                }
+            }
+            let vec = b.get("vector").and_then(|v| v.as_vector());
+            let vp = match b.get("vector_path") { Some(Value::Str(s)) => s.clone(), _ => "embedding".into() };
+            let t = Instant::now();
+            let rows = st.db.search(&c, &p, &q, k, mode, vec.as_deref().map(|v| (vp.as_str(), v)), &fs).map_err(ioe)?;
+            let rows = rows.into_iter().map(|(id, score, d)| obj(vec![("id", Value::Num(id as f64)), ("score", Value::Num(score as f64)), ("doc", d)])).collect();
             Ok(obj(vec![("rows", Value::Arr(rows)), ("ms", Value::Num((t.elapsed().as_secs_f64() * 1e5).round() / 100.0))]))
         }
         ("POST", "/api/compact") => {

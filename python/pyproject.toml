@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "strata-db"
-version = "0.3.0"
+version = "0.4.0"
 description = "Creative4AI Strata: an AI-native embedded database (documents, vectors, versions, RAM key-value)"
 requires-python = ">=3.9"
 

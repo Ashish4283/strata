@@ -9,6 +9,9 @@
 //!   strata.snap  compacted state, written atomically; log records with seq <= its seq are skipped
 
 use crate::hnsw::Hnsw;
+use crate::text::{self, Bm25};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use crate::json::Value;
 use crate::wal::{self, Record, Wal, OP_DELETE, OP_INDEX, OP_PUT};
 use std::cmp::Ordering;
@@ -19,7 +22,12 @@ use std::path::{Path, PathBuf};
 
 /// Up to this many vectors, `nearest` scans them all (exact, ~1 ms per 10k at 384-d).
 const BRUTE_MAX: usize = 20_000;
-const OP_VINDEX: u8 = 5; // body = JSON path of a vector field
+const OP_VINDEX: u8 = 5;
+const OP_TINDEX: u8 = 6; // body = JSON path of a text field
+const OP_TXN_BEGIN: u8 = 7; // id = number of records that follow
+const OP_TXN_END: u8 = 8;
+/// Hot documents kept parsed in RAM per collection (two generations, ~LRU).
+pub const DEFAULT_HOT_DOCS: usize = 50_000; // body = JSON path of a vector field
 const OP_META: u8 = 4; // snapshot only: seq = snapshot seq, id = the collection's next id
 const SNAP: u8 = 0;
 const LOG: u8 = 1;
@@ -141,6 +149,94 @@ struct Collection {
     live: usize,
     indexes: BTreeMap<String, Index>,
     vindexes: BTreeMap<String, Hnsw>,
+    tindexes: BTreeMap<String, TextIndex>,
+    hot: RefCell<Hot>,
+}
+
+/// Full-text index on one field: BM25 plus built-in embeddings in an HNSW graph.
+pub struct TextIndex {
+    bm25: Bm25,
+    emb: Hnsw,
+}
+
+impl TextIndex {
+    fn new() -> TextIndex {
+        TextIndex { bm25: Bm25::default(), emb: Hnsw::new(16, 200) }
+    }
+    fn add(&mut self, id: u64, doc: &Value, path: &str) {
+        let mut t = String::new();
+        if let Some(v) = doc.get_path(path) {
+            text::text_of(v, &mut t);
+        }
+        if t.trim().is_empty() {
+            self.remove(id);
+            return;
+        }
+        self.bm25.add(id, &t);
+        self.emb.insert(id, &text::embed(&t));
+    }
+    fn remove(&mut self, id: u64) {
+        self.bm25.remove(id);
+        self.emb.remove(id);
+    }
+}
+
+#[derive(Default)]
+struct Hot {
+    cap: usize,
+    young: HashMap<u64, Value>,
+    old: HashMap<u64, Value>,
+}
+
+impl Hot {
+    fn get(&mut self, id: u64) -> Option<Value> {
+        if let Some(v) = self.young.get(&id) {
+            return Some(v.clone());
+        }
+        let v = self.old.remove(&id)?;
+        self.put(id, v.clone());
+        Some(v)
+    }
+    fn put(&mut self, id: u64, v: Value) {
+        if self.cap == 0 {
+            return;
+        }
+        if self.young.len() >= self.cap.div_ceil(2) {
+            self.old = std::mem::take(&mut self.young);
+        }
+        self.young.insert(id, v);
+    }
+    fn forget(&mut self, id: u64) {
+        self.young.remove(&id);
+        self.old.remove(&id);
+    }
+}
+
+/// One write inside a transaction (`Db::write_batch`).
+#[derive(Clone, Debug)]
+pub enum Write {
+    Insert { coll: String, doc: Value },
+    Update { coll: String, id: u64, doc: Value },
+    Delete { coll: String, id: u64 },
+}
+
+/// How `Db::search` ranks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SearchMode {
+    /// BM25 keywords only.
+    Keyword,
+    /// Vectors only (built-in embedding, or your vector field if given).
+    Semantic,
+    /// Both, fused by reciprocal rank (default).
+    Hybrid,
+}
+
+fn rank(h: &Hnsw, q: &[f32], want: usize) -> Vec<(u64, f32)> {
+    if h.len() <= BRUTE_MAX {
+        h.brute(q, want, &|_| true)
+    } else {
+        h.search(q, want, (want * 40).max(400), &|_| true)
+    }
 }
 
 impl Collection {
@@ -168,6 +264,7 @@ pub struct Db {
     colls: BTreeMap<String, Collection>,
     durability: Durability,
     recovered_torn_tail: bool,
+    hot_docs: usize,
     /// Highest seq in the snapshot and log as opened (used to reject stale saved graphs).
     max_seq_on_disk: u64,
 }
@@ -209,6 +306,7 @@ impl Db {
             colls: BTreeMap::new(),
             durability,
             recovered_torn_tail: false,
+            hot_docs: DEFAULT_HOT_DOCS,
             max_seq_on_disk: 0,
         };
 
@@ -224,7 +322,8 @@ impl Db {
         for r in snap.records {
             if r.op == OP_META {
                 snap_seq = snap_seq.max(r.seq);
-                db.colls.entry(r.coll.clone()).or_default().next_id = r.id;
+                let cap = db.hot_docs;
+                db.colls.entry(r.coll.clone()).or_insert_with(|| Collection { hot: RefCell::new(Hot { cap, ..Default::default() }), ..Default::default() }).next_id = r.id;
             } else {
                 db.apply(r, SNAP)?;
             }
@@ -232,10 +331,38 @@ impl Db {
         db.seq = db.seq.max(snap_seq);
 
         // 2. Log: replay what came after the snapshot, cut off a torn tail.
-        db.recovered_torn_tail = replay.torn;
-        db.wal = Some(Wal::open(&log_path, replay.valid_len)?);
-        db.log_r = Some(File::open(&log_path)?);
+        // A transaction counts only when its END record made it to disk; a dangling one
+        // (crash mid-write) is cut off together with everything after it.
+        let mut valid_len = replay.valid_len;
+        let mut torn = replay.torn;
+        let mut ready: Vec<Record> = Vec::with_capacity(replay.records.len());
+        let mut pending: Option<(u64, Vec<Record>)> = None; // (start offset, records)
         for r in replay.records {
+            match r.op {
+                OP_TXN_BEGIN => {
+                    if pending.is_some() {
+                        return Err(corrupt("nested transaction in log"));
+                    }
+                    pending = Some((r.body_pos - r.body_offset(), Vec::new()));
+                }
+                OP_TXN_END => match pending.take() {
+                    Some((_, recs)) => ready.extend(recs),
+                    None => return Err(corrupt("transaction end without begin")),
+                },
+                _ => match pending.as_mut() {
+                    Some((_, recs)) => recs.push(r),
+                    None => ready.push(r),
+                },
+            }
+        }
+        if let Some((start, _)) = pending {
+            valid_len = start;
+            torn = true;
+        }
+        db.recovered_torn_tail = torn;
+        db.wal = Some(Wal::open(&log_path, valid_len)?);
+        db.log_r = Some(File::open(&log_path)?);
+        for r in ready {
             if r.seq > snap_seq {
                 db.apply(r, LOG)?;
             }
@@ -277,7 +404,8 @@ impl Db {
     fn apply(&mut self, r: Record, file: u8) -> io::Result<()> {
         self.seq = self.seq.max(r.seq);
         let name = r.coll.clone();
-        self.colls.entry(name.clone()).or_default();
+        let cap = self.hot_docs;
+        self.colls.entry(name.clone()).or_insert_with(|| Collection { hot: RefCell::new(Hot { cap, ..Default::default() }), ..Default::default() });
         match r.op {
             OP_PUT => {
                 let doc = parse_body(&r.body)?;
@@ -288,6 +416,10 @@ impl Db {
                     if let Some(k) = index_key(&doc, path) {
                         idx.entry(k).or_default().insert(r.id);
                     }
+                }
+                c.hot.get_mut().forget(r.id);
+                for (path, t) in c.tindexes.iter_mut() {
+                    t.add(r.id, &doc, path);
                 }
                 for (path, h) in c.vindexes.iter_mut() {
                     if r.seq <= h.upto_seq {
@@ -309,6 +441,10 @@ impl Db {
                 if self.colls[&name].current(r.id).is_some() {
                     self.unindex(&name, r.id)?;
                     let c = self.colls.get_mut(&name).unwrap();
+                    c.hot.get_mut().forget(r.id);
+                    for t in c.tindexes.values_mut() {
+                        t.remove(r.id);
+                    }
                     for h in c.vindexes.values_mut() {
                         if r.seq > h.upto_seq {
                             h.remove(r.id);
@@ -346,6 +482,16 @@ impl Db {
                 }
                 self.colls.get_mut(&name).unwrap().vindexes.insert(path, h);
             }
+            OP_TINDEX => {
+                let path = String::from_utf8(r.body).map_err(|_| corrupt("bad index path"))?;
+                let mut t = TextIndex::new();
+                let live: Vec<(u64, Loc)> = self.colls[&name].docs.iter().filter_map(|(&id, h)| Some((id, h.last()?.1?))).collect();
+                for (id, loc) in live {
+                    t.add(id, &self.read(loc)?, &path);
+                }
+                self.colls.get_mut(&name).unwrap().tindexes.insert(path, t);
+            }
+            OP_TXN_BEGIN | OP_TXN_END => {}
             _ => return Err(corrupt("unknown record op")),
         }
         Ok(())
@@ -353,12 +499,20 @@ impl Db {
 
     /// Write-ahead: log (and sync per durability) first, then apply.
     fn commit(&mut self, mut records: Vec<Record>) -> io::Result<()> {
+        let seq = self.seq;
         let wal = self.wal.as_mut().expect("log open");
         let start = wal.len();
         let mut buf = Vec::new();
+        let txn = records.len() > 1;
+        if txn {
+            Record { body_pos: 0, op: OP_TXN_BEGIN, seq, coll: String::new(), id: records.len() as u64, body: Vec::new() }.encode(&mut buf);
+        }
         for r in records.iter_mut() {
             r.body_pos = start + buf.len() as u64 + r.body_offset();
             r.encode(&mut buf);
+        }
+        if txn {
+            Record { body_pos: 0, op: OP_TXN_END, seq, coll: String::new(), id: 0, body: Vec::new() }.encode(&mut buf);
         }
         wal.append(&buf)?;
         wal.flush()?; // readers use a separate handle, so bytes must reach the OS
@@ -472,10 +626,138 @@ impl Db {
     }
 
     pub fn get(&self, coll: &str, id: u64) -> io::Result<Option<Value>> {
-        match self.colls.get(coll).and_then(|c| c.current(id)) {
-            Some(loc) => Ok(Some(self.read(loc)?)),
+        let Some(c) = self.colls.get(coll) else { return Ok(None) };
+        match c.current(id) {
+            Some(loc) => Ok(Some(self.read_current(c, id, loc)?)),
             None => Ok(None),
         }
+    }
+
+    /// The current version, from the hot cache when possible.
+    fn read_current(&self, c: &Collection, id: u64, loc: Loc) -> io::Result<Value> {
+        if let Some(v) = c.hot.borrow_mut().get(id) {
+            return Ok(v);
+        }
+        let v = self.read(loc)?;
+        c.hot.borrow_mut().put(id, v.clone());
+        Ok(v)
+    }
+
+    /// How many parsed documents each collection keeps in RAM (0 turns the cache off).
+    pub fn set_hot_docs(&mut self, n: usize) {
+        self.hot_docs = n;
+        for c in self.colls.values_mut() {
+            *c.hot.get_mut() = Hot { cap: n, ..Default::default() };
+        }
+    }
+
+    /// Apply several writes atomically: after a crash either all of them are there or none.
+    /// Returns the new id for each insert (None for updates and deletes).
+    pub fn write_batch(&mut self, writes: Vec<Write>) -> io::Result<Vec<Option<u64>>> {
+        let mut next: HashMap<String, u64> = HashMap::new();
+        let mut live: HashMap<(String, u64), bool> = HashMap::new(); // changes made earlier in the batch
+        let mut recs = Vec::with_capacity(writes.len());
+        let mut out = Vec::with_capacity(writes.len());
+        for w in writes {
+            match w {
+                Write::Insert { coll, doc } => {
+                    check_name(&coll)?;
+                    if !matches!(doc, Value::Obj(_)) {
+                        return Err(bad("a document must be a JSON object"));
+                    }
+                    let n = next.entry(coll.clone()).or_insert_with(|| self.colls.get(&coll).map(|c| c.next_id).unwrap_or(0));
+                    let id = *n;
+                    *n += 1;
+                    live.insert((coll.clone(), id), true);
+                    recs.push((OP_PUT, coll, id, doc.to_json().into_bytes()));
+                    out.push(Some(id));
+                }
+                Write::Update { coll, id, doc } => {
+                    check_name(&coll)?;
+                    if !matches!(doc, Value::Obj(_)) {
+                        return Err(bad("a document must be a JSON object"));
+                    }
+                    let exists = live.get(&(coll.clone(), id)).copied().unwrap_or_else(|| self.colls.get(&coll).and_then(|c| c.current(id)).is_some());
+                    if !exists {
+                        return Err(bad(format!("no document {id} in {coll}")));
+                    }
+                    recs.push((OP_PUT, coll, id, doc.to_json().into_bytes()));
+                    out.push(None);
+                }
+                Write::Delete { coll, id } => {
+                    let exists = live.get(&(coll.clone(), id)).copied().unwrap_or_else(|| self.colls.get(&coll).and_then(|c| c.current(id)).is_some());
+                    if !exists {
+                        return Err(bad(format!("no document {id} in {coll}")));
+                    }
+                    live.insert((coll.clone(), id), false);
+                    recs.push((OP_DELETE, coll, id, Vec::new()));
+                    out.push(None);
+                }
+            }
+        }
+        if recs.is_empty() {
+            return Ok(out);
+        }
+        let records = recs.into_iter().map(|(op, coll, id, body)| self.record(op, &coll, id, body)).collect();
+        self.commit(records)?;
+        Ok(out)
+    }
+
+    /// Full-text index on a field (strings anywhere inside it): BM25 keywords plus built-in
+    /// embeddings, so `search` works with no model and no vectors supplied.
+    pub fn create_text_index(&mut self, coll: &str, path: &str) -> io::Result<()> {
+        check_name(coll)?;
+        if path.is_empty() {
+            return Err(bad("index path is empty"));
+        }
+        let r = self.record(OP_TINDEX, coll, 0, path.as_bytes().to_vec());
+        self.commit(vec![r])
+    }
+
+    /// Search a text-indexed field. `vector` = (vector field, query vector) adds results from
+    /// your own embeddings (that field needs a vector index) to the fusion.
+    /// Returns (id, score, doc), best first; only documents passing `filters`.
+    pub fn search(&self, coll: &str, path: &str, query: &str, k: usize, mode: SearchMode, vector: Option<(&str, &[f32])>, filters: &[Filter]) -> io::Result<Vec<(u64, f32, Value)>> {
+        let Some(c) = self.colls.get(coll) else { return Ok(Vec::new()) };
+        let Some(t) = c.tindexes.get(path) else { return Err(bad(format!("no text index on {coll}.{path}: create one first"))) };
+        let pool = if filters.is_empty() { (k * 4).max(50) } else { (k * 40).max(500) };
+        let mut lists: Vec<Vec<u64>> = Vec::new();
+        let mut single: Option<Vec<(u64, f32)>> = None;
+        if mode != SearchMode::Semantic {
+            let l = t.bm25.search(query, pool);
+            if mode == SearchMode::Keyword {
+                single = Some(l.clone());
+            }
+            lists.push(l.into_iter().map(|x| x.0).collect());
+        }
+        if mode != SearchMode::Keyword {
+            let own = vector.and_then(|(vp, q)| Some((c.vindexes.get(vp).filter(|h| h.dim() == q.len())?, q)));
+            let l = match own {
+                Some((h, q)) => rank(h, q, pool),
+                // Built-in embeddings are lexical: below this similarity a hit shares nothing useful.
+                None => rank(&t.emb, &text::embed(query), pool).into_iter().filter(|x| x.1 >= 0.15).collect(),
+            };
+            if mode == SearchMode::Semantic {
+                single = Some(l.clone());
+            }
+            lists.push(l.into_iter().map(|x| x.0).collect());
+        }
+        let ranked = match single {
+            Some(l) => l,
+            None => text::rrf(&lists, pool),
+        };
+        let mut out = Vec::with_capacity(k);
+        for (id, score) in ranked {
+            let Some(loc) = c.current(id) else { continue };
+            let d = self.read_current(c, id, loc)?;
+            if filters.iter().all(|f| f.matches(&d)) {
+                out.push((id, score, d));
+                if out.len() == k {
+                    break;
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The document as it was at `seq` (time travel). Works back to the last compaction.
@@ -500,7 +782,7 @@ impl Db {
     pub fn collections(&self) -> Vec<(String, usize, Vec<String>)> {
         self.colls
             .iter()
-            .map(|(n, c)| (n.clone(), c.live, c.indexes.keys().cloned().chain(c.vindexes.keys().map(|k| format!("{k} (vector)"))).collect()))
+            .map(|(n, c)| (n.clone(), c.live, c.indexes.keys().cloned().chain(c.vindexes.keys().map(|k| format!("{k} (vector)"))).chain(c.tindexes.keys().map(|k| format!("{k} (text)"))).collect()))
             .collect()
     }
 
@@ -540,7 +822,7 @@ impl Db {
         let mut out = Vec::new();
         for id in candidates {
             if let Some(loc) = c.current(id) {
-                let doc = self.read(loc)?;
+                let doc = self.read_current(c, id, loc)?;
                 if filters.iter().all(|f| f.matches(&doc)) {
                     out.push((id, doc));
                     if out.len() >= limit {
@@ -625,6 +907,9 @@ impl Db {
         let mut new_locs: Vec<(String, u64, u64, Loc)> = Vec::new(); // coll, id, seq, loc
         for (name, c) in &self.colls {
             Record { body_pos: 0, op: OP_META, seq: self.seq, coll: name.clone(), id: c.next_id, body: Vec::new() }.encode(&mut buf);
+            for path in c.tindexes.keys() {
+                Record { body_pos: 0, op: OP_TINDEX, seq: 0, coll: name.clone(), id: 0, body: path.as_bytes().to_vec() }.encode(&mut buf);
+            }
             for path in c.vindexes.keys() {
                 Record { body_pos: 0, op: OP_VINDEX, seq: 0, coll: name.clone(), id: 0, body: path.as_bytes().to_vec() }.encode(&mut buf);
             }

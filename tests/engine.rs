@@ -174,3 +174,73 @@ fn reads_come_from_disk_after_reopen_and_compaction() {
     assert_eq!(db.get("big", 299).unwrap().unwrap().get("i"), Some(&j("299")));
     assert!(db.stats().snap_bytes > 3_000_000);
 }
+
+#[test]
+fn transaction_is_all_or_nothing_after_a_crash() {
+    use strata::Write;
+    let dir = tmp("txn");
+    {
+        let mut db = Db::open(&dir).unwrap();
+        db.insert("acct", Value::parse(r#"{"name":"a","bal":100}"#).unwrap()).unwrap();
+        db.insert("acct", Value::parse(r#"{"name":"b","bal":0}"#).unwrap()).unwrap();
+        // A committed transfer.
+        db.write_batch(vec![
+            Write::Update { coll: "acct".into(), id: 0, doc: Value::parse(r#"{"name":"a","bal":60}"#).unwrap() },
+            Write::Update { coll: "acct".into(), id: 1, doc: Value::parse(r#"{"name":"b","bal":40}"#).unwrap() },
+        ])
+        .unwrap();
+        // A bad batch is refused before anything is written.
+        assert!(db.write_batch(vec![Write::Delete { coll: "acct".into(), id: 0 }, Write::Delete { coll: "acct".into(), id: 99 }]).is_err());
+        assert!(db.get("acct", 0).unwrap().is_some());
+        db.write_batch(vec![
+            Write::Update { coll: "acct".into(), id: 0, doc: Value::parse(r#"{"name":"a","bal":0}"#).unwrap() },
+            Write::Update { coll: "acct".into(), id: 1, doc: Value::parse(r#"{"name":"b","bal":100}"#).unwrap() },
+        ])
+        .unwrap();
+    }
+    // Simulate a crash that kept the second transfer's first record but lost its END marker:
+    // cut the log just before the END record (its encoded size is 8 + 1 + 8 + 2 + 0 + 8 + 4 = 31 bytes).
+    let log = dir.join("strata.log");
+    let len = std::fs::metadata(&log).unwrap().len();
+    std::fs::OpenOptions::new().write(true).open(&log).unwrap().set_len(len - 31).unwrap();
+    let db = Db::open(&dir).unwrap();
+    assert!(db.stats().recovered_torn_tail);
+    let bal = |id| db.get("acct", id).unwrap().unwrap().get("bal").unwrap().as_f64().unwrap();
+    assert_eq!((bal(0), bal(1)), (60.0, 40.0), "the half-written transfer must vanish entirely");
+    drop(db);
+    let mut db = Db::open(&dir).unwrap();
+    assert!(!db.stats().recovered_torn_tail, "the dangling part was cut off for good");
+    db.insert("acct", Value::parse(r#"{"name":"c","bal":1}"#).unwrap()).unwrap();
+    drop(db);
+    assert_eq!(Db::open(&dir).unwrap().stats().documents, 3);
+}
+
+#[test]
+fn text_search_keyword_semantic_hybrid() {
+    use strata::SearchMode;
+    let dir = tmp("text");
+    let mut db = Db::open(&dir).unwrap();
+    for t in [
+        "Refund policy: annual plans can be refunded within 30 days",
+        "How to reset your password from the login page",
+        "Our office is closed on public holidays",
+        "Refunds for monthly subscriptions are not available",
+    ] {
+        db.insert("kb", Value::parse(&format!(r#"{{"body":"{t}","lang":"en"}}"#)).unwrap()).unwrap();
+    }
+    db.create_text_index("kb", "body").unwrap();
+    for mode in [SearchMode::Keyword, SearchMode::Semantic, SearchMode::Hybrid] {
+        let r = db.search("kb", "body", "refund for an annual plan", 2, mode, None, &[]).unwrap();
+        assert_eq!(r[0].0, 0, "{mode:?}");
+    }
+    let r = db.search("kb", "body", "forgot password", 1, SearchMode::Hybrid, None, &[]).unwrap();
+    assert_eq!(r[0].0, 1);
+    // Index follows updates and deletes, and survives reopen (rebuilt from the log).
+    db.update("kb", 1, Value::parse(r#"{"body":"Parking information","lang":"en"}"#).unwrap()).unwrap();
+    db.delete("kb", 0).unwrap();
+    drop(db);
+    let db = Db::open(&dir).unwrap();
+    let r = db.search("kb", "body", "refund", 5, SearchMode::Keyword, None, &[]).unwrap();
+    assert_eq!(r.iter().map(|x| x.0).collect::<Vec<_>>(), vec![3]);
+    assert!(db.search("kb", "body", "password", 5, SearchMode::Keyword, None, &[]).unwrap().is_empty());
+}

@@ -1,4 +1,4 @@
-# Creative4AI Strata (prototype 0.3)
+# Creative4AI Strata (prototype 0.4)
 
 An AI-native document database written from scratch in Rust, with no third-party crates.
 Design: the "Creative4AI Strata: design document" (this is an early cut of milestones M1–M3).
@@ -44,6 +44,22 @@ target/release/strata ./data -c bench 100000
     Bridge commands reach the documents: `DOC.GET coll id` (through the cache), `DOC.INSERT coll {json}`,
     `DOC.FIND coll path op value ... LIMIT n`, `DOC.DEL coll id`, `DOC.COLLECTIONS`.
 - There is no sign-in yet: keep it on 127.0.0.1.
+
+## New in 0.4: AI-native features
+- **Text search built in.** `tindex <coll> <path>` / `db.text_index(coll, path)` builds a BM25 keyword index *and*
+  Strata's own embeddings (word, word-pair and letter-trigram hashing, 256-d, no model, no network).
+  `db.search(coll, "refund for annual plan")` ranks by **hybrid** (both fused by reciprocal rank), `keyword` or `semantic`.
+- **Real meaning when you want it:** pass your model's query vector (`vector=`) and Strata fuses it with BM25.
+  `strata.ollama_embedder("nomic-embed-text")` gives embeddings from a local Ollama model. Test:
+  "forgot password" → "How do I change my login credentials?", which keyword search cannot find.
+- **Agent memory with no setup:** `db.remember("text")` and `db.recall("question")` create the indexes themselves.
+  Vectors are optional.
+- **Transactions:** `db.write_batch([...])` (Rust), `POST /api/batch`, `with db.transaction() as tx:` (Python).
+  The log marks each transaction's beginning and end. After a crash, a transaction without its end marker is dropped
+  completely (tested by cutting the log mid-transaction). A batch that refers to a missing document is refused before anything is written.
+- **Hot-document cache inside the engine:** parsed documents stay in RAM (50,000 per collection by default, `set_hot_docs`).
+  On the laptop, a filter on a field with no index over 20k docs took 60 ms from disk and 14 ms with the cache.
+- Web interface: **Text search** tab; "Add index" offers field, text or vector.
 
 ## New in 0.3
 - **Fast vector index (HNSW), written from scratch.** `vindex <coll> <path>` (shell), `db.vector_index(...)` (Python),

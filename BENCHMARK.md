@@ -46,5 +46,6 @@ Over the network, Strata's Redis port is about as fast as Redis, except that Red
 
 - MariaDB: SQL joins, many concurrent writers, transactions, users and permissions, replication, and decades of production hardening.
 - Redis: faster pipelined batches; clustering, pub/sub, streams and sorted sets.
-- Strata's filters on fields with no index are slower, because each document is read from disk and parsed.
+- Strata's filters on fields with no index are slower the first time, because each document is read from disk and parsed.
+  Since 0.4, a cache keeps parsed documents in RAM: on the laptop the same filter went from 60 ms (cold) to 14 ms (cached). This has not been re-measured on the VPS.
 - Strata has no sign-in yet.

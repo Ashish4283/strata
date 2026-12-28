@@ -49,6 +49,7 @@ tr.click{cursor:pointer}tr.click:hover{background:#161b25}
   <nav>
     <button data-t="browse" class="on" onclick="tab('browse')">Documents</button>
     <button data-t="query" onclick="tab('query')">Query</button>
+    <button data-t="search" onclick="tab('search')">Text search</button>
     <button data-t="vector" onclick="tab('vector')">Vector search</button>
     <button data-t="edit" onclick="tab('edit')">Edit</button>
     <button data-t="history" onclick="tab('history')">History</button>
@@ -71,6 +72,16 @@ tr.click{cursor:pointer}tr.click:hover{background:#161b25}
       <label>Limit <input id="qLimit" type="number" value="100" style="width:80px"></label>
       <button class="b p" onclick="runFind()">Run</button><span id="qTime" class="muted"></span></div>
     <div id="qRows"></div>
+  </section>
+
+  <section class="tab" id="t-search">
+    <div class="row"><input id="sQ" style="flex:1" placeholder="Ask in plain words, e.g. refund for an annual plan" onkeydown="if(event.key==='Enter')runSearch()">
+      <label>Field <input id="sPath" value="text" style="width:110px"></label>
+      <select id="sMode"><option value="hybrid">Hybrid</option><option value="keyword">Keywords</option><option value="semantic">Meaning</option></select>
+      <label>k <input id="sK" type="number" value="10" style="width:60px"></label>
+      <button class="b p" onclick="runSearch()">Search</button><span id="sTime" class="muted"></span></div>
+    <p class="muted">The field needs a text index (Documents tab → Add index → choose text). Filters from the Query tab apply.</p>
+    <div id="sRows"></div>
   </section>
 
   <section class="tab" id="t-vector">
@@ -142,7 +153,11 @@ async function browse(){if(!coll)return; try{const rows=await api(`/api/list?col
   $('bTitle').textContent=coll; $('bRows').innerHTML=table(rows); browse.last=rows;}catch(e){msg(e.message,'err')}}
 function page(d){if(d>0){const r=browse.last||[]; if(r.length<50)return; after.push(cursor); cursor=r[r.length-1].id;} else {if(!after.length)return; cursor=after.pop();} browse();}
 async function newIndex(){if(!coll)return; const p=prompt('JSON path to index (for example age or address.city)'); if(!p)return;
-  try{await api('/api/index',{coll,path:p}); msg('Index created on '+p,'ok'); colls();}catch(e){msg(e.message,'err')}}
+  const kind=(prompt('Kind of index: field, text or vector','field')||'field').trim().toLowerCase();
+  try{await api('/api/index',{coll,path:p,text:kind==='text',vector:kind==='vector'}); msg(kind+' index created on '+p,'ok'); colls();}catch(e){msg(e.message,'err')}}
+async function runSearch(){if(!coll)return msg('Pick a collection first','err'); const q=$('sQ').value.trim(); if(!q)return;
+  try{const r=await api('/api/search',{coll,path:$('sPath').value.trim(),query:q,k:+$('sK').value||10,mode:$('sMode').value,filters:filters()});
+  $('sRows').innerHTML=table(r.rows,'score'); $('sTime').textContent=`${r.rows.length} rows · ${r.ms} ms`;}catch(e){msg(e.message,'err')}}
 function openDoc(id){tab('edit'); $('eId').value=id; loadDoc();}
 function addFilter(p,o,v){const d=document.createElement('div'); d.className='row filter';
   d.innerHTML=`<input class="fp" placeholder="path, e.g. age" value="${esc(p||'')}"><select class="fo">${['=','!=','>','>=','<','<=','contains'].map(x=>`<option ${x===o?'selected':''}>${esc(x)}</option>`).join('')}</select><input class="fv" placeholder='value (JSON or text)' value="${esc(v||'')}"><button class="b" onclick="this.parentNode.remove()">×</button>`;

@@ -34,6 +34,37 @@ try:
     db.kv.hset("user:1", {"name": "Ada"})
     assert db.kv.hgetall("user:1") == {"name": "Ada"}
 
+    # text-only memories: no model, no vectors
+    db.remember("The customer asked for a refund on the annual plan", coll="notes", user="u1")
+    db.remember("Password reset link was sent", coll="notes", user="u2")
+    db.remember("Annual plan refunds take five business days", coll="notes", user="u1")
+    hits = db.recall("refund annual plan", k=2, coll="notes")
+    assert {h["user"] for h in hits} == {"u1"}, hits
+    assert db.recall("refund", k=5, coll="notes", where={"user": "u2"}) == []
+    kw = db.search("notes", "password", mode="keyword")
+    assert len(kw) == 1 and "Password" in kw[0][2]["text"]
+
+    # transactions: all or nothing
+    with db.transaction() as tx:
+        tx.insert("acct", {"bal": 100})
+        tx.insert("acct", {"bal": 0})
+    assert tx.ids == [0, 1]
+    try:
+        with db.transaction() as tx:
+            tx.update("acct", 0, {"bal": 50})
+            tx.update("acct", 1, {"bal": 50})
+            raise RuntimeError("abort")
+    except RuntimeError:
+        pass
+    assert db.get("acct", 0)["bal"] == 100
+    try:
+        with db.transaction() as tx:
+            tx.update("acct", 0, {"bal": 0})
+            tx.delete("acct", 42)  # does not exist: whole batch refused
+    except strata.StrataError:
+        pass
+    assert db.get("acct", 0)["bal"] == 100
+
     for s in range(5):
         db.log_step("ep1", s, {"x": s}, "right", reward=1.0 if s == 4 else 0.0)
     out = os.path.join(d, "train.jsonl")

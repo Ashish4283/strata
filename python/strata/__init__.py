@@ -21,8 +21,8 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 from urllib.parse import quote
 
-__version__ = "0.3.0"
-__all__ = ["open", "Strata", "StrataError"]
+__version__ = "0.4.0"
+__all__ = ["open", "Strata", "StrataError", "Transaction", "ollama_embedder"]
 
 
 class StrataError(Exception):
@@ -224,6 +224,23 @@ class Strata:
     def vector_index(self, coll: str, path: str = "embedding") -> None:
         self._call("POST", "/api/index", {"coll": coll, "path": path, "vector": True})
 
+    def text_index(self, coll: str, path: str = "text") -> None:
+        """Full-text index: BM25 keywords + built-in embeddings (no model needed)."""
+        self._call("POST", "/api/index", {"coll": coll, "path": path, "text": True})
+
+    def search(self, coll: str, query: str, k: int = 10, path: str = "text", mode: str = "hybrid",
+               vector: Sequence[float] | None = None, vector_path: str = "embedding", where: Any = None) -> list[tuple[int, float, dict]]:
+        """Search a text-indexed field. mode: hybrid (default), keyword or semantic.
+        Pass `vector` (your model's embedding of the query) to fuse with your own vector field."""
+        body = {"coll": coll, "path": path, "query": query, "k": k, "mode": mode, "filters": _filters(where), "vector_path": vector_path}
+        if vector is not None:
+            body["vector"] = list(map(float, vector))
+        return [(x["id"], x["score"], x["doc"]) for x in self._call("POST", "/api/search", body)["rows"]]
+
+    def transaction(self) -> "Transaction":
+        """`with db.transaction() as tx: tx.insert(...); tx.update(...)` — all or nothing."""
+        return Transaction(self)
+
     def history(self, coll: str, id: int) -> list[tuple[int, dict | None]]:
         return [(x["seq"], x["doc"]) for x in self._call("GET", f"/api/history?coll={quote(coll)}&id={int(id)}")]
 
@@ -240,14 +257,34 @@ class Strata:
         self._call("POST", "/api/compact", {})
 
     # -- agent memory
-    def remember(self, text: str, embedding: Sequence[float], coll: str = "memories", **meta: Any) -> int:
-        """Store one memory: text + embedding + any metadata (topic=..., user=...)."""
-        doc = {"text": text, "embedding": list(map(float, embedding)), "at": time.time(), **meta}
+    def _memory_ready(self, coll: str, with_vectors: bool) -> None:
+        names = {c["name"]: c["indexes"] for c in self.collections()}
+        idx = names.get(coll, [])
+        if "text (text)" not in idx:
+            self.text_index(coll, "text")
+        if with_vectors and "embedding (vector)" not in idx:
+            self.vector_index(coll, "embedding")
+
+    def remember(self, text: str, embedding: Sequence[float] | None = None, coll: str = "memories", **meta: Any) -> int:
+        """Store one memory: text, optional embedding from your model, any metadata (topic=..., user=...).
+        Without an embedding, Strata's built-in text index still makes it searchable."""
+        doc = {"text": text, "at": time.time(), **meta}
+        if embedding is not None:
+            doc["embedding"] = list(map(float, embedding))
+        self._memory_ready(coll, embedding is not None)
         return self.insert(coll, doc)
 
-    def recall(self, embedding: Sequence[float], k: int = 5, coll: str = "memories", where: Any = None) -> list[dict]:
-        """The k most similar memories, best first, each with its similarity score."""
-        return [{"id": i, "score": s, **{a: b for a, b in d.items() if a != "embedding"}} for i, s, d in self.nearest(coll, embedding, k, "embedding", where)]
+    def recall(self, query: str | Sequence[float], k: int = 5, coll: str = "memories", where: Any = None,
+               embedding: Sequence[float] | None = None) -> list[dict]:
+        """The k most relevant memories, best first. `query` is text (hybrid search; add `embedding`
+        to fuse your model's vectors) or a vector (pure vector search)."""
+        strip = lambda d: {a: b for a, b in d.items() if a != "embedding"}
+        if isinstance(query, str):
+            self._memory_ready(coll, False)
+            rows = self.search(coll, query, k, "text", "hybrid", embedding, "embedding", where)
+        else:
+            rows = self.nearest(coll, query, k, "embedding", where)
+        return [{"id": i, "score": s, **strip(d)} for i, s, d in rows]
 
     # -- learning loop
     def log_step(self, episode: str, step: int, observation: Any, action: Any, reward: float = 0.0, coll: str = "experience", **extra: Any) -> int:
@@ -263,6 +300,52 @@ class Strata:
                 f.write(json.dumps(doc, ensure_ascii=False) + "\n")
                 n += 1
         return n
+
+
+class Transaction:
+    """Collects writes and commits them atomically when the `with` block ends without error."""
+
+    def __init__(self, db: Strata):
+        self._db = db
+        self._writes: list[dict] = []
+        self.ids: list[int | None] = []
+
+    def insert(self, coll: str, doc: dict) -> None:
+        self._writes.append({"op": "insert", "coll": coll, "doc": doc})
+
+    def update(self, coll: str, id: int, doc: dict) -> None:
+        self._writes.append({"op": "update", "coll": coll, "id": int(id), "doc": doc})
+
+    def delete(self, coll: str, id: int) -> None:
+        self._writes.append({"op": "delete", "coll": coll, "id": int(id)})
+
+    def commit(self) -> list[int | None]:
+        if self._writes:
+            self.ids = self._db._call("POST", "/api/batch", {"writes": self._writes})["ids"]
+        self._writes = []
+        return self.ids
+
+    def __enter__(self) -> "Transaction":
+        return self
+
+    def __exit__(self, exc_type: Any, *rest: Any) -> None:
+        if exc_type is None:
+            self.commit()
+        else:
+            self._writes = []  # error inside the block: nothing is written
+
+
+def ollama_embedder(model: str = "nomic-embed-text", url: str = "http://127.0.0.1:11434"):
+    """Return embed(text) -> list[float] using a local Ollama model (real meaning, not just words)."""
+    import urllib.request
+
+    def embed(text: str) -> list[float]:
+        req = urllib.request.Request(f"{url}/api/embeddings", data=json.dumps({"model": model, "prompt": text}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read())["embedding"]
+
+    return embed
 
 
 import builtins as _builtins
