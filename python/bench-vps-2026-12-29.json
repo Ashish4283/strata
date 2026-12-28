@@ -1,0 +1,225 @@
+{
+ "n": 20000,
+ "nv": 10000,
+ "dim": 384,
+ "results": [
+  {
+   "test": "insert (batches of 500, durable)",
+   "system": "MariaDB 10.11",
+   "seconds": 0.539,
+   "ops": 20000,
+   "per_op_us": 26.95,
+   "ops_per_s": 37104,
+   "note": ""
+  },
+  {
+   "test": "point read by id",
+   "system": "MariaDB 10.11",
+   "seconds": 1.9118,
+   "ops": 20000,
+   "per_op_us": 95.59,
+   "ops_per_s": 10462,
+   "note": ""
+  },
+  {
+   "test": "filter: indexed field + JSON field",
+   "system": "MariaDB 10.11",
+   "seconds": 0.0156,
+   "ops": 1,
+   "per_op_us": 15587.31,
+   "ops_per_s": 64,
+   "note": "400 rows"
+  },
+  {
+   "test": "filter: nested JSON, no index",
+   "system": "MariaDB 10.11",
+   "seconds": 0.0216,
+   "ops": 1,
+   "per_op_us": 21635.27,
+   "ops_per_s": 46,
+   "note": "400 rows"
+  },
+  {
+   "test": "update one doc + commit",
+   "system": "MariaDB 10.11",
+   "seconds": 1.3583,
+   "ops": 2000,
+   "per_op_us": 679.16,
+   "ops_per_s": 1472,
+   "note": ""
+  },
+  {
+   "test": "insert (batches of 500, durable)",
+   "system": "Strata (embedded)",
+   "seconds": 0.2209,
+   "ops": 20000,
+   "per_op_us": 11.05,
+   "ops_per_s": 90520,
+   "note": ""
+  },
+  {
+   "test": "point read by id",
+   "system": "Strata (embedded)",
+   "seconds": 0.3555,
+   "ops": 20000,
+   "per_op_us": 17.78,
+   "ops_per_s": 56251,
+   "note": ""
+  },
+  {
+   "test": "filter: indexed field + JSON field",
+   "system": "Strata (embedded)",
+   "seconds": 0.0128,
+   "ops": 1,
+   "per_op_us": 12780.32,
+   "ops_per_s": 78,
+   "note": "400 rows"
+  },
+  {
+   "test": "filter: nested JSON, no index",
+   "system": "Strata (embedded)",
+   "seconds": 0.0567,
+   "ops": 1,
+   "per_op_us": 56657.28,
+   "ops_per_s": 18,
+   "note": "400 rows"
+  },
+  {
+   "test": "update one doc + commit",
+   "system": "Strata (embedded)",
+   "seconds": 1.3309,
+   "ops": 2000,
+   "per_op_us": 665.46,
+   "ops_per_s": 1503,
+   "note": "keeps old version too"
+  },
+  {
+   "test": "vector top-10 (10000x384-d)",
+   "system": "MariaDB + Python scan",
+   "seconds": 30.8192,
+   "ops": 10,
+   "per_op_us": 3081920.4,
+   "ops_per_s": 0,
+   "note": "no vector type in 10.11"
+  },
+  {
+   "test": "vector index build (HNSW)",
+   "system": "Strata (embedded)",
+   "seconds": 15.804,
+   "ops": 10000,
+   "per_op_us": 1580.4,
+   "ops_per_s": 633,
+   "note": ""
+  },
+  {
+   "test": "vector top-10 (10000x384-d)",
+   "system": "Strata (embedded)",
+   "seconds": 0.0727,
+   "ops": 10,
+   "per_op_us": 7272.26,
+   "ops_per_s": 138,
+   "note": "recall 100%"
+  },
+  {
+   "test": "KV SET (network, one by one)",
+   "system": "Redis 7.0",
+   "seconds": 1.3989,
+   "ops": 20000,
+   "per_op_us": 69.94,
+   "ops_per_s": 14297,
+   "note": ""
+  },
+  {
+   "test": "KV GET (network, one by one)",
+   "system": "Redis 7.0",
+   "seconds": 1.1365,
+   "ops": 20000,
+   "per_op_us": 56.83,
+   "ops_per_s": 17597,
+   "note": ""
+  },
+  {
+   "test": "KV INCR (network)",
+   "system": "Redis 7.0",
+   "seconds": 1.1476,
+   "ops": 20000,
+   "per_op_us": 57.38,
+   "ops_per_s": 17427,
+   "note": ""
+  },
+  {
+   "test": "KV GET pipelined",
+   "system": "Redis 7.0",
+   "seconds": 0.2035,
+   "ops": 20000,
+   "per_op_us": 10.18,
+   "ops_per_s": 98277,
+   "note": ""
+  },
+  {
+   "test": "KV SET (network, one by one)",
+   "system": "Strata (Redis port)",
+   "seconds": 1.3261,
+   "ops": 20000,
+   "per_op_us": 66.31,
+   "ops_per_s": 15082,
+   "note": ""
+  },
+  {
+   "test": "KV GET (network, one by one)",
+   "system": "Strata (Redis port)",
+   "seconds": 1.2059,
+   "ops": 20000,
+   "per_op_us": 60.29,
+   "ops_per_s": 16585,
+   "note": ""
+  },
+  {
+   "test": "KV INCR (network)",
+   "system": "Strata (Redis port)",
+   "seconds": 1.0857,
+   "ops": 20000,
+   "per_op_us": 54.28,
+   "ops_per_s": 18422,
+   "note": ""
+  },
+  {
+   "test": "KV GET pipelined",
+   "system": "Strata (Redis port)",
+   "seconds": 0.3683,
+   "ops": 20000,
+   "per_op_us": 18.41,
+   "ops_per_s": 54311,
+   "note": ""
+  },
+  {
+   "test": "KV SET (in-process)",
+   "system": "Strata (embedded)",
+   "seconds": 0.2363,
+   "ops": 20000,
+   "per_op_us": 11.81,
+   "ops_per_s": 84652,
+   "note": ""
+  },
+  {
+   "test": "KV GET (in-process)",
+   "system": "Strata (embedded)",
+   "seconds": 0.2213,
+   "ops": 20000,
+   "per_op_us": 11.07,
+   "ops_per_s": 90365,
+   "note": ""
+  },
+  {
+   "test": "read every past version of a doc",
+   "system": "Strata (embedded)",
+   "seconds": 0.0001,
+   "ops": 1,
+   "per_op_us": 53.44,
+   "ops_per_s": 18712,
+   "note": "2 versions; MariaDB/Redis: not kept"
+  }
+ ],
+ "mariadb_bytes": 4177920,
+ "strata_bytes": 3259935
+}

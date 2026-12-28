@@ -542,7 +542,12 @@ fn api(req: &Request, s: &Shared) -> ApiResult {
         }
         ("POST", "/api/index") => {
             let b = body()?;
-            st.db.create_index(&field_str(&b, "coll")?, &field_str(&b, "path")?).map_err(ioe)?;
+            let (c, p) = (field_str(&b, "coll")?, field_str(&b, "path")?);
+            if matches!(b.get("vector"), Some(Value::Bool(true))) {
+                st.db.create_vector_index(&c, &p).map_err(ioe)?;
+            } else {
+                st.db.create_index(&c, &p).map_err(ioe)?;
+            }
             Ok(obj(vec![("ok", Value::Bool(true))]))
         }
         ("POST", "/api/find") | ("POST", "/api/nearest") => {
@@ -612,4 +617,99 @@ fn api(req: &Request, s: &Shared) -> ApiResult {
         }
         _ => Err((404, format!("no route {} {}", req.method, req.path))),
     }
+}
+
+// ---------------------------------------------------------------- embedded C API (Python etc.)
+//
+// The same JSON API as HTTP, called in-process: no server, no network.
+//   h = strata_open("dir", durable)   -> handle (durable=1: fsync every write) (NULL on error; see strata_last_error)
+//   s = strata_call(h, "POST", "/api/insert", "{...}")  -> "200\n{json}" (free with strata_free)
+//   strata_close(h)                   -> saves the key-value store and vector graphs
+
+use std::ffi::{c_char, CStr, CString};
+
+pub struct Handle(Shared);
+
+thread_local! {
+    static LAST_ERROR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+unsafe fn cstr<'a>(p: *const c_char) -> &'a str {
+    if p.is_null() {
+        ""
+    } else {
+        CStr::from_ptr(p).to_str().unwrap_or("")
+    }
+}
+
+/// # Safety
+/// `dir` must be a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn strata_open(dir: *const c_char, durable: i32) -> *mut Handle {
+    let mode = if durable != 0 { crate::db::Durability::Always } else { crate::db::Durability::Flush };
+    let opened = Db::open_with(cstr(dir), mode).and_then(|db| Store::new(db, 100_000));
+    match opened {
+        Ok(st) => Box::into_raw(Box::new(Handle(Arc::new(Mutex::new(st))))),
+        Err(e) => {
+            LAST_ERROR.with(|l| *l.borrow_mut() = e.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// # Safety
+/// Returns a string owned by the library; free it with `strata_free`.
+#[no_mangle]
+pub unsafe extern "C" fn strata_last_error() -> *mut c_char {
+    let s = LAST_ERROR.with(|l| l.borrow().clone());
+    CString::new(s.replace('\0', " ")).unwrap_or_default().into_raw()
+}
+
+/// # Safety
+/// `h` must come from `strata_open`; the strings must be valid NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn strata_call(h: *mut Handle, method: *const c_char, target: *const c_char, body: *const c_char) -> *mut c_char {
+    let out = if h.is_null() {
+        "500\n{\"error\":\"closed handle\"}".to_string()
+    } else {
+        let target = cstr(target);
+        let (path, q) = target.split_once('?').unwrap_or((target, ""));
+        let query = q
+            .split('&')
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                let (k, v) = p.split_once('=').unwrap_or((p, ""));
+                (pct_decode(k), pct_decode(v))
+            })
+            .collect();
+        let req = Request { method: cstr(method).to_string(), path: path.to_string(), query, body: cstr(body).as_bytes().to_vec() };
+        match api(&req, &(*h).0) {
+            Ok(v) => format!("200\n{}", v.to_json()),
+            Err((code, msg)) => format!("{code}\n{}", obj(vec![("error", Value::Str(msg))]).to_json()),
+        }
+    };
+    CString::new(out.replace('\0', " ")).unwrap_or_default().into_raw()
+}
+
+/// # Safety
+/// `s` must come from this library, and be freed only once.
+#[no_mangle]
+pub unsafe extern "C" fn strata_free(s: *mut c_char) {
+    if !s.is_null() {
+        drop(CString::from_raw(s));
+    }
+}
+
+/// # Safety
+/// `h` must come from `strata_open`, and be closed only once.
+#[no_mangle]
+pub unsafe extern "C" fn strata_close(h: *mut Handle) {
+    if h.is_null() {
+        return;
+    }
+    let h = Box::from_raw(h);
+    let mut st = lock(&h.0);
+    let _ = st.save_kv();
+    drop(st);
+    drop(h); // dropping the Db saves vector graphs
 }

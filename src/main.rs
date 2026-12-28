@@ -181,12 +181,12 @@ fn exec(db: &mut Db, line: &str) -> Result<(), String> {
             let id = id_arg(w.get(1))?;
             println!("{}", if db.delete(w[0], id).map_err(e)? { "deleted" } else { "(none)" });
         }
-        "index" => {
+        "index" | "vindex" => {
             let (w, _) = words(rest, 2);
             if w.len() < 2 {
-                return Err("index <coll> <path>".into());
+                return Err("index|vindex <coll> <path>".into());
             }
-            db.create_index(w[0], w[1]).map_err(e)?;
+            if cmd[0] == "vindex" { db.create_vector_index(w[0], w[1]).map_err(e)?; } else { db.create_index(w[0], w[1]).map_err(e)?; }
             println!("ok");
         }
         "find" => {
@@ -314,6 +314,25 @@ fn bench(n: usize) -> io::Result<()> {
     let t = Instant::now();
     let hits = db.nearest("leads", "embedding", &q, 10, &[Filter::new("country", Op::Eq, Value::Str("UK".into()))])?;
     println!("nearest  top 10 by cosine among country = UK (exact scan): {} hits in {:.2} ms", hits.len(), t.elapsed().as_secs_f64() * 1e3);
+
+    let t = Instant::now();
+    db.create_vector_index("leads", "embedding")?;
+    println!("vindex   build HNSW over {n} vectors: {:.2} s", t.elapsed().as_secs_f64());
+    let queries: Vec<Vec<f32>> = (0..100).map(|_| (0..32).map(|_| (rnd() - 0.5) as f32).collect()).collect();
+    let (mut te, mut th, mut hit) = (0.0, 0.0, 0usize);
+    for q in &queries {
+        let t = Instant::now();
+        let exact = db.nearest_exact("leads", "embedding", q, 10, &[])?;
+        te += t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        let approx = db.nearest("leads", "embedding", q, 10, &[])?;
+        th += t.elapsed().as_secs_f64();
+        hit += approx.iter().filter(|a| exact.iter().any(|x| x.0 == a.0)).count();
+    }
+    println!(
+        "nearest  top 10, 100 queries: exact {:.2} ms each, HNSW {:.3} ms each ({:.0}x faster), recall {:.1}%",
+        te * 10.0, th * 10.0, te / th, hit as f64 / 10.0
+    );
 
     drop(db);
     let t = Instant::now();

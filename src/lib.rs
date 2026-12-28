@@ -6,6 +6,7 @@
 
 pub mod crc;
 pub mod db;
+pub mod hnsw;
 pub mod json;
 pub mod kv;
 pub mod server;

@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "strata-db"
+version = "0.3.0"
+description = "Creative4AI Strata: an AI-native embedded database (documents, vectors, versions, RAM key-value)"
+requires-python = ">=3.9"
+
+[tool.setuptools]
+packages = ["strata"]
+
+[tool.setuptools.package-data]
+strata = ["*.dll", "*.so", "*.dylib"]

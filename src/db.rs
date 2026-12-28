@@ -8,6 +8,7 @@
 //!   strata.log   write-ahead log (every change, appended before it is applied)
 //!   strata.snap  compacted state, written atomically; log records with seq <= its seq are skipped
 
+use crate::hnsw::Hnsw;
 use crate::json::Value;
 use crate::wal::{self, Record, Wal, OP_DELETE, OP_INDEX, OP_PUT};
 use std::cmp::Ordering;
@@ -16,6 +17,9 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// Up to this many vectors, `nearest` scans them all (exact, ~1 ms per 10k at 384-d).
+const BRUTE_MAX: usize = 20_000;
+const OP_VINDEX: u8 = 5; // body = JSON path of a vector field
 const OP_META: u8 = 4; // snapshot only: seq = snapshot seq, id = the collection's next id
 const SNAP: u8 = 0;
 const LOG: u8 = 1;
@@ -136,6 +140,7 @@ struct Collection {
     docs: BTreeMap<u64, Vec<(u64, Option<Loc>)>>,
     live: usize,
     indexes: BTreeMap<String, Index>,
+    vindexes: BTreeMap<String, Hnsw>,
 }
 
 impl Collection {
@@ -163,6 +168,8 @@ pub struct Db {
     colls: BTreeMap<String, Collection>,
     durability: Durability,
     recovered_torn_tail: bool,
+    /// Highest seq in the snapshot and log as opened (used to reject stale saved graphs).
+    max_seq_on_disk: u64,
 }
 
 fn bad(msg: impl Into<String>) -> io::Error {
@@ -202,6 +209,7 @@ impl Db {
             colls: BTreeMap::new(),
             durability,
             recovered_torn_tail: false,
+            max_seq_on_disk: 0,
         };
 
         // 1. Snapshot (written atomically, so it must be whole).
@@ -209,6 +217,9 @@ impl Db {
         if snap.torn {
             return Err(corrupt("snapshot is corrupt"));
         }
+        let log_path = dir.join("strata.log");
+        let replay = wal::read_all(&log_path)?;
+        db.max_seq_on_disk = snap.records.iter().chain(replay.records.iter()).map(|r| r.seq).max().unwrap_or(0);
         let mut snap_seq = 0;
         for r in snap.records {
             if r.op == OP_META {
@@ -221,8 +232,6 @@ impl Db {
         db.seq = db.seq.max(snap_seq);
 
         // 2. Log: replay what came after the snapshot, cut off a torn tail.
-        let log_path = dir.join("strata.log");
-        let replay = wal::read_all(&log_path)?;
         db.recovered_torn_tail = replay.torn;
         db.wal = Some(Wal::open(&log_path, replay.valid_len)?);
         db.log_r = Some(File::open(&log_path)?);
@@ -280,6 +289,15 @@ impl Db {
                         idx.entry(k).or_default().insert(r.id);
                     }
                 }
+                for (path, h) in c.vindexes.iter_mut() {
+                    if r.seq <= h.upto_seq {
+                        continue;
+                    }
+                    match doc.get_path(path).and_then(|v| v.as_vector()) {
+                        Some(v) => h.insert(r.id, &v),
+                        None => h.remove(r.id),
+                    }
+                }
                 let loc = Loc { file, pos: r.body_pos, len: r.body.len() as u32 };
                 c.docs.entry(r.id).or_default().push((r.seq, Some(loc)));
                 if !was_live {
@@ -291,6 +309,11 @@ impl Db {
                 if self.colls[&name].current(r.id).is_some() {
                     self.unindex(&name, r.id)?;
                     let c = self.colls.get_mut(&name).unwrap();
+                    for h in c.vindexes.values_mut() {
+                        if r.seq > h.upto_seq {
+                            h.remove(r.id);
+                        }
+                    }
                     c.live -= 1;
                     c.docs.entry(r.id).or_default().push((r.seq, None));
                 }
@@ -305,6 +328,23 @@ impl Db {
                     }
                 }
                 self.colls.get_mut(&name).unwrap().indexes.insert(path, idx);
+            }
+            OP_VINDEX => {
+                let path = String::from_utf8(r.body).map_err(|_| corrupt("bad index path"))?;
+                // A saved graph is used if it is whole and not ahead of the data on disk.
+                let saved = std::fs::read(self.vindex_file(&name, &path)).ok().and_then(|b| Hnsw::from_bytes(&b));
+                if let Some(h) = saved.filter(|h| h.upto_seq <= self.max_seq_on_disk) {
+                    self.colls.get_mut(&name).unwrap().vindexes.insert(path, h);
+                    return Ok(());
+                }
+                let mut h = Hnsw::new(16, 200);
+                let live: Vec<(u64, Loc)> = self.colls[&name].docs.iter().filter_map(|(&id, h)| Some((id, h.last()?.1?))).collect();
+                for (id, loc) in live {
+                    if let Some(v) = self.read(loc)?.get_path(&path).and_then(|v| v.as_vector()) {
+                        h.insert(id, &v);
+                    }
+                }
+                self.colls.get_mut(&name).unwrap().vindexes.insert(path, h);
             }
             _ => return Err(corrupt("unknown record op")),
         }
@@ -391,6 +431,42 @@ impl Db {
         self.commit(vec![r])
     }
 
+    fn vindex_file(&self, coll: &str, path: &str) -> PathBuf {
+        let safe: String = path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        self.dir.join(format!("vindex-{coll}-{safe}-{:08x}.hnsw", crate::crc::crc32(path.as_bytes())))
+    }
+
+    /// Write every vector index graph to disk so the next open loads it instead of rebuilding.
+    /// Called by `compact` and when the database is dropped.
+    pub fn save_vector_indexes(&mut self) -> io::Result<()> {
+        if self.colls.values().all(|c| c.vindexes.is_empty()) {
+            return Ok(());
+        }
+        self.sync()?; // the graph must never be ahead of the log on disk
+        let seq = self.seq;
+        let mut files = Vec::new();
+        for (name, c) in self.colls.iter_mut() {
+            for (path, h) in c.vindexes.iter_mut() {
+                h.upto_seq = seq;
+                files.push((name.clone(), path.clone(), h.to_bytes()));
+            }
+        }
+        for (name, path, bytes) in files {
+            wal::write_atomic(&self.vindex_file(&name, &path), &bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Build an HNSW vector index on `path`; `nearest` on that path then uses it.
+    pub fn create_vector_index(&mut self, coll: &str, path: &str) -> io::Result<()> {
+        check_name(coll)?;
+        if path.is_empty() {
+            return Err(bad("index path is empty"));
+        }
+        let r = self.record(OP_VINDEX, coll, 0, path.as_bytes().to_vec());
+        self.commit(vec![r])
+    }
+
     pub fn sync(&mut self) -> io::Result<()> {
         self.wal.as_mut().expect("log open").sync()
     }
@@ -424,7 +500,7 @@ impl Db {
     pub fn collections(&self) -> Vec<(String, usize, Vec<String>)> {
         self.colls
             .iter()
-            .map(|(n, c)| (n.clone(), c.live, c.indexes.keys().cloned().collect()))
+            .map(|(n, c)| (n.clone(), c.live, c.indexes.keys().cloned().chain(c.vindexes.keys().map(|k| format!("{k} (vector)"))).collect()))
             .collect()
     }
 
@@ -479,6 +555,43 @@ impl Db {
     /// The k documents whose vector at `path` is most similar (cosine) to `query`,
     /// optionally only among documents matching `filters`. Exact search.
     pub fn nearest(&self, coll: &str, path: &str, query: &[f32], k: usize, filters: &[Filter]) -> io::Result<Vec<(u64, f32, Value)>> {
+        let h = self.colls.get(coll).and_then(|c| c.vindexes.get(path)).filter(|h| h.dim() == query.len() && !h.is_empty());
+        let Some(h) = h else { return self.nearest_exact(coll, path, query, k, filters) };
+        // Small sets: exact scan of the in-RAM vectors. Large sets: HNSW with a wide beam.
+        let ranked = |want: usize| -> Vec<(u64, f32)> {
+            if h.len() <= BRUTE_MAX {
+                h.brute(query, want, &|_| true)
+            } else {
+                h.search(query, want, (want * 40).max(400), &|_| true)
+            }
+        };
+        let mut out = Vec::with_capacity(k);
+        if filters.is_empty() {
+            for (id, score) in ranked(k) {
+                if let Some(d) = self.get(coll, id)? {
+                    out.push((id, score, d));
+                }
+            }
+            return Ok(out);
+        }
+        // With filters: walk the ranking, keep matches; fall back to exact if too few pass.
+        for (id, score) in ranked(if h.len() <= BRUTE_MAX { h.len() } else { (k * 20).max(400) }) {
+            let Some(d) = self.get(coll, id)? else { continue };
+            if filters.iter().all(|f| f.matches(&d)) {
+                out.push((id, score, d));
+                if out.len() == k {
+                    return Ok(out);
+                }
+            }
+        }
+        if h.len() <= BRUTE_MAX {
+            return Ok(out); // the scan above was already exhaustive
+        }
+        self.nearest_exact(coll, path, query, k, filters)
+    }
+
+    /// Exact (brute-force) cosine search; always correct, slower on large collections.
+    pub fn nearest_exact(&self, coll: &str, path: &str, query: &[f32], k: usize, filters: &[Filter]) -> io::Result<Vec<(u64, f32, Value)>> {
         let qn = norm(query);
         if qn == 0.0 || k == 0 {
             return Ok(Vec::new());
@@ -512,6 +625,9 @@ impl Db {
         let mut new_locs: Vec<(String, u64, u64, Loc)> = Vec::new(); // coll, id, seq, loc
         for (name, c) in &self.colls {
             Record { body_pos: 0, op: OP_META, seq: self.seq, coll: name.clone(), id: c.next_id, body: Vec::new() }.encode(&mut buf);
+            for path in c.vindexes.keys() {
+                Record { body_pos: 0, op: OP_VINDEX, seq: 0, coll: name.clone(), id: 0, body: path.as_bytes().to_vec() }.encode(&mut buf);
+            }
             for path in c.indexes.keys() {
                 Record { body_pos: 0, op: OP_INDEX, seq: 0, coll: name.clone(), id: 0, body: path.as_bytes().to_vec() }.encode(&mut buf);
             }
@@ -540,7 +656,7 @@ impl Db {
         for (name, id, seq, loc) in new_locs {
             self.colls.get_mut(&name).unwrap().docs.insert(id, vec![(seq, Some(loc))]);
         }
-        Ok(())
+        self.save_vector_indexes()
     }
 
     pub fn stats(&self) -> Stats {
@@ -559,4 +675,12 @@ impl Db {
 
 fn norm(v: &[f32]) -> f32 {
     v.iter().map(|x| x * x).sum::<f32>().sqrt()
+}
+
+impl Drop for Db {
+    fn drop(&mut self) {
+        if self.wal.is_some() {
+            let _ = self.save_vector_indexes();
+        }
+    }
 }

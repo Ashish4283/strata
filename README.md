@@ -1,4 +1,4 @@
-# Creative4AI Strata (prototype 0.2)
+# Creative4AI Strata (prototype 0.3)
 
 An AI-native document database written from scratch in Rust, with no third-party crates.
 Design: the "Creative4AI Strata: design document" (this is an early cut of milestones M1–M3).
@@ -45,6 +45,30 @@ target/release/strata ./data -c bench 100000
     `DOC.FIND coll path op value ... LIMIT n`, `DOC.DEL coll id`, `DOC.COLLECTIONS`.
 - There is no sign-in yet: keep it on 127.0.0.1.
 
+## New in 0.3
+- **Fast vector index (HNSW), written from scratch.** `vindex <coll> <path>` (shell), `db.vector_index(...)` (Python),
+  `create_vector_index` (Rust). Up to 20,000 vectors it compares the query with every vector held in RAM (exact);
+  above that it walks the graph. Laptop, 100k × 32-d: 1.1 ms per search, 100% of the true top 10, 444× faster than reading from disk.
+  The graph is saved to disk on close and compaction, so reopening takes 0.5 s instead of rebuilding.
+- **Python package** (`python/strata`): runs inside the process through `strata.dll` / `libstrata.so`, no server.
+  Documents, filters, vectors, history, the RAM key-value store, plus agent helpers:
+  `remember`, `recall`, `log_step`, `export_jsonl`.
+- **Compared with MariaDB and Redis** on our VPS: see [BENCHMARK.md](BENCHMARK.md).
+
+### Python quick start
+```python
+# cargo build --release   (builds target/release/strata.dll or libstrata.so)
+import strata                                   # python/ on sys.path, or pip install ./python with the library copied in
+db = strata.open("agent-memory")                # durable=True to fsync every write
+db.vector_index("memories")                     # on field "embedding"
+db.remember("user prefers short answers", embedding=vec, topic="style")
+db.recall(query_vec, k=5, where={"topic": "style"})
+db.kv.set("session:42", "active", ex=3600)
+db.log_step("episode-7", 3, observation={...}, action="jump", reward=1.0)
+db.export_jsonl("experience", "train.jsonl")
+db.close()
+```
+
 ## Not yet (next milestones)
-Single writer, no MVCC transactions, no sign-in or TLS, exact (not approximate) vector search, no replication,
+Single writer, no MVCC transactions, no sign-in or TLS, no replication,
 key-value store is in RAM between saves (up to 10 s of key writes can be lost in a crash).

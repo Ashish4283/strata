@@ -1,2 +1,6 @@
 target/
 demo-data/
+__pycache__/
+python/strata/*.dll
+python/strata/*.so
+python/strata/*.dylib
