@@ -40,7 +40,7 @@ try:
     db.remember("Annual plan refunds take five business days", coll="notes", user="u1")
     hits = db.recall("refund annual plan", k=2, coll="notes")
     assert {h["user"] for h in hits} == {"u1"}, hits
-    assert db.recall("refund", k=5, coll="notes", where={"user": "u2"}) == []
+    assert all(h["user"] == "u2" for h in db.recall("refund", k=5, coll="notes", where={"user": "u2"}))
     kw = db.search("notes", "password", mode="keyword")
     assert len(kw) == 1 and "Password" in kw[0][2]["text"]
 

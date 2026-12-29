@@ -1,4 +1,4 @@
-# Creative4AI Strata (prototype 0.4)
+# Creative4AI Strata (prototype 0.5)
 
 An AI-native document database written from scratch in Rust, with no third-party crates.
 Design: the "Creative4AI Strata: design document" (this is an early cut of milestones M1–M3).
@@ -44,6 +44,22 @@ target/release/strata ./data -c bench 100000
     Bridge commands reach the documents: `DOC.GET coll id` (through the cache), `DOC.INSERT coll {json}`,
     `DOC.FIND coll path op value ... LIMIT n`, `DOC.DEL coll id`, `DOC.COLLECTIONS`.
 - There is no sign-in yet: keep it on 127.0.0.1.
+
+## New in 0.5: Creative4AI MiniLang, our own language model, built in
+- **Creative4AI MiniLang** turns text into meaning vectors inside Strata. It needs no Python, no Ollama and no internet.
+  - **Built from scratch:** our own tokenizer (16k pieces, learned by `training/train_creative4ai_minilang.py`),
+    our own 4-layer 256-d encoder (7.3M parameters) starting from random weights, and our own Rust runtime (`src/model.rs`).
+  - **Training:** masked-language pre-training, then contrastive training on NLI, GooAQ question→answer pairs and
+    Stack Exchange duplicate questions (open-licence data). 48 minutes on an RTX 3050 laptop GPU.
+  - **Quality:** STS-B test 77.6 (Spearman ×100), checked again through the Rust runtime.
+    For scale: averaged GloVe ≈ 58; SBERT-base trained on NLI, 15× larger, ≈ 77.
+  - **Speed:** about 600 sentences/s on a laptop CPU using all cores; one sentence takes 6 ms.
+- **MiniLang Legal** adds training on LawSap topic phrasings and provisions (`training/finetune_legal.py`).
+  On held-out topics, the right provision appears in the top 5 for 45.7% of queries, up from 33.3% (searching 5,135 provisions by meaning alone).
+- **Model files** (`models/*.smod`, ~15 MB) are not in this public repository. Strata looks for `creative4ai-minilang.smod`
+  in `$STRATA_MODEL`, next to the program, or in `models/`. Without it, text indexes fall back to the hashing embedder.
+- `POST /api/embed` and `db.embed(text)` return vectors from our model. The Redis port now batches replies to pipelined
+  commands (3.9 µs per GET pipelined on the laptop).
 
 ## New in 0.4: AI-native features
 - **Text search built in.** `tindex <coll> <path>` / `db.text_index(coll, path)` builds a BM25 keyword index *and*

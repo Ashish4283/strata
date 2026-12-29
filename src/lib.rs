@@ -9,6 +9,7 @@ pub mod db;
 pub mod hnsw;
 pub mod json;
 pub mod kv;
+pub mod model;
 pub mod server;
 pub mod text;
 pub mod wal;

@@ -4,3 +4,8 @@ __pycache__/
 python/strata/*.dll
 python/strata/*.so
 python/strata/*.dylib
+training/data/
+training/*.log
+models/*-v1.*
+models/*.smod
+models/*.reference.json

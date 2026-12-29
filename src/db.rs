@@ -9,6 +9,8 @@
 //!   strata.snap  compacted state, written atomically; log records with seq <= its seq are skipped
 
 use crate::hnsw::Hnsw;
+use crate::model::Model;
+use std::sync::{Arc, OnceLock};
 use crate::text::{self, Bm25};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -153,33 +155,76 @@ struct Collection {
     hot: RefCell<Hot>,
 }
 
-/// Full-text index on one field: BM25 plus built-in embeddings in an HNSW graph.
+/// The built-in model (Creative4AI MiniLang), loaded once per process if its file is present.
+pub fn builtin_model() -> Option<Arc<Model>> {
+    static M: OnceLock<Option<Arc<Model>>> = OnceLock::new();
+    M.get_or_init(|| crate::model::find_model_file().and_then(|p| Model::load(&p).ok()).map(Arc::new)).clone()
+}
+
+fn field_text(doc: &Value, path: &str) -> String {
+    let mut t = String::new();
+    if let Some(v) = doc.get_path(path) {
+        text::text_of(v, &mut t);
+    }
+    t
+}
+
+/// Full-text index on one field: BM25 plus embeddings (our model, or the hashing fallback)
+/// in an HNSW graph.
 pub struct TextIndex {
     bm25: Bm25,
     emb: Hnsw,
+    model: Option<Arc<Model>>,
+    /// Embeddings computed ahead of `apply` (in parallel) by `commit` / index builds.
+    pending: HashMap<u64, Vec<f32>>,
 }
 
 impl TextIndex {
-    fn new() -> TextIndex {
-        TextIndex { bm25: Bm25::default(), emb: Hnsw::new(16, 200) }
+    fn new(model: Option<Arc<Model>>) -> TextIndex {
+        TextIndex { bm25: Bm25::default(), emb: Hnsw::new(16, 200), model, pending: HashMap::new() }
     }
-    fn add(&mut self, id: u64, doc: &Value, path: &str) {
-        let mut t = String::new();
-        if let Some(v) = doc.get_path(path) {
-            text::text_of(v, &mut t);
+    /// Which embedder built this index ("hash" or the model's name).
+    pub fn kind(&self) -> String {
+        self.model.as_ref().map(|m| m.name.clone()).unwrap_or_else(|| "hash".into())
+    }
+    fn embed(&self, t: &str) -> Vec<f32> {
+        match &self.model {
+            Some(m) => m.embed(t).unwrap_or_default(),
+            None => text::embed(t),
         }
+    }
+    fn embed_many(&self, texts: &[String]) -> Vec<Vec<f32>> {
+        match &self.model {
+            Some(m) => m.embed_many(texts).unwrap_or_else(|_| texts.iter().map(|t| self.embed(t)).collect()),
+            None => texts.iter().map(|t| text::embed(t)).collect(),
+        }
+    }
+    /// Below this similarity a semantic hit is noise.
+    fn floor(&self) -> f32 {
+        if self.model.is_some() { MODEL_FLOOR } else { 0.15 }
+    }
+    fn add(&mut self, id: u64, doc: &Value, path: &str, with_vector: bool) {
+        let t = field_text(doc, path);
         if t.trim().is_empty() {
-            self.remove(id);
+            self.remove(id, with_vector);
             return;
         }
         self.bm25.add(id, &t);
-        self.emb.insert(id, &text::embed(&t));
+        if with_vector {
+            let v = self.pending.remove(&id).unwrap_or_else(|| self.embed(&t));
+            self.emb.insert(id, &v);
+        }
     }
-    fn remove(&mut self, id: u64) {
+    fn remove(&mut self, id: u64, with_vector: bool) {
         self.bm25.remove(id);
-        self.emb.remove(id);
+        if with_vector {
+            self.emb.remove(id);
+        }
     }
 }
+
+/// Similarity floor for the built-in model's semantic hits.
+const MODEL_FLOOR: f32 = 0.1;
 
 #[derive(Default)]
 struct Hot {
@@ -419,7 +464,8 @@ impl Db {
                 }
                 c.hot.get_mut().forget(r.id);
                 for (path, t) in c.tindexes.iter_mut() {
-                    t.add(r.id, &doc, path);
+                    let v = r.seq > t.emb.upto_seq;
+                    t.add(r.id, &doc, path, v);
                 }
                 for (path, h) in c.vindexes.iter_mut() {
                     if r.seq <= h.upto_seq {
@@ -443,7 +489,8 @@ impl Db {
                     let c = self.colls.get_mut(&name).unwrap();
                     c.hot.get_mut().forget(r.id);
                     for t in c.tindexes.values_mut() {
-                        t.remove(r.id);
+                        let v = r.seq > t.emb.upto_seq;
+                        t.remove(r.id, v);
                     }
                     for h in c.vindexes.values_mut() {
                         if r.seq > h.upto_seq {
@@ -484,11 +531,31 @@ impl Db {
             }
             OP_TINDEX => {
                 let path = String::from_utf8(r.body).map_err(|_| corrupt("bad index path"))?;
-                let mut t = TextIndex::new();
+                let mut t = TextIndex::new(builtin_model());
+                let saved = std::fs::read(self.tindex_file(&name, &path, &t.kind())).ok().and_then(|b| Hnsw::from_bytes(&b));
+                let have_graph = match saved.filter(|h| h.upto_seq <= self.max_seq_on_disk) {
+                    Some(h) => {
+                        t.emb = h;
+                        true
+                    }
+                    None => false,
+                };
                 let live: Vec<(u64, Loc)> = self.colls[&name].docs.iter().filter_map(|(&id, h)| Some((id, h.last()?.1?))).collect();
+                let mut docs = Vec::with_capacity(live.len());
                 for (id, loc) in live {
-                    t.add(id, &self.read(loc)?, &path);
+                    docs.push((id, self.read(loc)?));
                 }
+                if !have_graph {
+                    // Embed everything at once, on all cores.
+                    let texts: Vec<String> = docs.iter().map(|(_, d)| field_text(d, &path)).collect();
+                    for ((id, _), v) in docs.iter().zip(t.embed_many(&texts)) {
+                        t.pending.insert(*id, v);
+                    }
+                }
+                for (id, d) in &docs {
+                    t.add(*id, d, &path, !have_graph);
+                }
+                t.pending.clear();
                 self.colls.get_mut(&name).unwrap().tindexes.insert(path, t);
             }
             OP_TXN_BEGIN | OP_TXN_END => {}
@@ -499,6 +566,7 @@ impl Db {
 
     /// Write-ahead: log (and sync per durability) first, then apply.
     fn commit(&mut self, mut records: Vec<Record>) -> io::Result<()> {
+        self.precompute_embeddings(&records);
         let seq = self.seq;
         let wal = self.wal.as_mut().expect("log open");
         let start = wal.len();
@@ -523,6 +591,49 @@ impl Db {
             self.apply(r, LOG)?;
         }
         Ok(())
+    }
+
+    /// Embed the text of incoming documents for every text index, in parallel, before `apply`.
+    fn precompute_embeddings(&mut self, records: &[Record]) {
+        for (name, c) in self.colls.iter_mut() {
+            if c.tindexes.is_empty() {
+                continue;
+            }
+            let puts: Vec<(u64, Value)> = records
+                .iter()
+                .filter(|r| r.op == OP_PUT && &r.coll == name)
+                .filter_map(|r| Some((r.id, parse_body(&r.body).ok()?)))
+                .collect();
+            if puts.len() < 2 {
+                continue; // a single doc is embedded inline
+            }
+            for (path, t) in c.tindexes.iter_mut() {
+                let texts: Vec<String> = puts.iter().map(|(_, d)| field_text(d, path)).collect();
+                for ((id, _), v) in puts.iter().zip(t.embed_many(&texts)) {
+                    t.pending.insert(*id, v);
+                }
+            }
+        }
+    }
+
+    /// Embed text with the model a text index uses (our model when present). For callers
+    /// that want vectors directly.
+    pub fn embed(&self, text: &str) -> Vec<f32> {
+        match builtin_model() {
+            Some(m) => m.embed(text).unwrap_or_default(),
+            None => text::embed(text),
+        }
+    }
+
+    /// Name of the embedder in use: the built-in model's name, or "hash".
+    pub fn embedder_name(&self) -> String {
+        builtin_model().map(|m| m.name.clone()).unwrap_or_else(|| "hash".into())
+    }
+
+    fn tindex_file(&self, coll: &str, path: &str, kind: &str) -> PathBuf {
+        let safe: String = path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        let k: String = kind.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        self.dir.join(format!("tindex-{coll}-{safe}-{k}-{:08x}.hnsw", crate::crc::crc32(path.as_bytes())))
     }
 
     fn record(&mut self, op: u8, coll: &str, id: u64, body: Vec<u8>) -> Record {
@@ -593,7 +704,7 @@ impl Db {
     /// Write every vector index graph to disk so the next open loads it instead of rebuilding.
     /// Called by `compact` and when the database is dropped.
     pub fn save_vector_indexes(&mut self) -> io::Result<()> {
-        if self.colls.values().all(|c| c.vindexes.is_empty()) {
+        if self.colls.values().all(|c| c.vindexes.is_empty() && c.tindexes.is_empty()) {
             return Ok(());
         }
         self.sync()?; // the graph must never be ahead of the log on disk
@@ -607,6 +718,16 @@ impl Db {
         }
         for (name, path, bytes) in files {
             wal::write_atomic(&self.vindex_file(&name, &path), &bytes)?;
+        }
+        let mut tfiles = Vec::new();
+        for (name, c) in self.colls.iter_mut() {
+            for (path, t) in c.tindexes.iter_mut() {
+                t.emb.upto_seq = seq;
+                tfiles.push((name.clone(), path.clone(), t.kind(), t.emb.to_bytes()));
+            }
+        }
+        for (name, path, kind, bytes) in tfiles {
+            wal::write_atomic(&self.tindex_file(&name, &path, &kind), &bytes)?;
         }
         Ok(())
     }
@@ -735,7 +856,10 @@ impl Db {
             let l = match own {
                 Some((h, q)) => rank(h, q, pool),
                 // Built-in embeddings are lexical: below this similarity a hit shares nothing useful.
-                None => rank(&t.emb, &text::embed(query), pool).into_iter().filter(|x| x.1 >= 0.15).collect(),
+                None => {
+                    let floor = t.floor();
+                    rank(&t.emb, &t.embed(query), pool).into_iter().filter(|x| x.1 >= floor).collect()
+                }
             };
             if mode == SearchMode::Semantic {
                 single = Some(l.clone());

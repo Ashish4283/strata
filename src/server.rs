@@ -289,21 +289,44 @@ fn info(st: &mut Store) -> String {
 // ---------------------------------------------------------------- RESP connection
 
 fn resp_conn(conn: TcpStream, s: &Shared) -> io::Result<()> {
+    conn.set_nodelay(true)?;
     let mut w = conn.try_clone()?;
-    let mut r = BufReader::new(conn);
+    let mut r = BufReader::with_capacity(64 * 1024, conn);
+    let mut out = Vec::with_capacity(64 * 1024);
     loop {
-        let Some(args) = read_resp(&mut r)? else { return Ok(()) };
-        if args.is_empty() {
-            continue;
+        // Wait for the next command without holding the lock.
+        let Some(first) = read_resp(&mut r)? else { return Ok(()) };
+        let mut quit = false;
+        {
+            // Pipelining: run every command already received under one lock, reply in one write.
+            let mut st = lock(s);
+            let mut args = first;
+            loop {
+                if !args.is_empty() {
+                    if args[0].eq_ignore_ascii_case("QUIT") {
+                        out.extend_from_slice(b"+OK\r\n");
+                        quit = true;
+                        break;
+                    }
+                    command(&mut st, &args).write_resp(&mut out);
+                }
+                if r.buffer().is_empty() || out.len() > 1 << 20 {
+                    break;
+                }
+                match read_resp(&mut r)? {
+                    Some(a) => args = a,
+                    None => {
+                        quit = true;
+                        break;
+                    }
+                }
+            }
         }
-        if args[0].eq_ignore_ascii_case("QUIT") {
-            w.write_all(b"+OK\r\n")?;
+        w.write_all(&out)?;
+        out.clear();
+        if quit {
             return Ok(());
         }
-        let reply = command(&mut lock(s), &args);
-        let mut out = Vec::new();
-        reply.write_resp(&mut out);
-        w.write_all(&out)?;
     }
 }
 
@@ -476,6 +499,7 @@ fn api(req: &Request, s: &Shared) -> ApiResult {
                 ("cache_hits", Value::Num(st.cache.hits as f64)),
                 ("cache_misses", Value::Num(st.cache.misses as f64)),
                 ("uptime_s", Value::Num(st.started.elapsed().as_secs() as f64)),
+                ("embedder", Value::Str(st.db.embedder_name())),
             ]))
         }
         ("GET", "/api/collections") => Ok(Value::Arr(
@@ -598,6 +622,23 @@ fn api(req: &Request, s: &Shared) -> ApiResult {
             let ids = st.db.write_batch(writes).map_err(ioe)?;
             st.cache.clear();
             Ok(obj(vec![("ids", Value::Arr(ids.into_iter().map(|i| i.map(|i| Value::Num(i as f64)).unwrap_or(Value::Null)).collect()))]))
+        }
+        ("POST", "/api/embed") => {
+            // {"text": "..."} or {"texts": [...]} -> vectors from the built-in model
+            let b = body()?;
+            let texts: Vec<String> = match (b.get("text"), b.get("texts")) {
+                (Some(Value::Str(t)), _) => vec![t.clone()],
+                (_, Some(Value::Arr(a))) => a.iter().map(|x| if let Value::Str(s) = x { s.clone() } else { x.to_json() }).collect(),
+                _ => return Err(bad("'text' or 'texts' is required")),
+            };
+            let vecs: Vec<Vec<f32>> = match crate::db::builtin_model() {
+                Some(m) => m.embed_many(&texts).map_err(ioe)?,
+                None => texts.iter().map(|t| crate::text::embed(t)).collect(),
+            };
+            Ok(obj(vec![
+                ("model", Value::Str(st.db.embedder_name())),
+                ("vectors", Value::Arr(vecs.into_iter().map(|v| Value::Arr(v.into_iter().map(|x| Value::Num(x as f64)).collect())).collect())),
+            ]))
         }
         ("POST", "/api/search") => {
             // {"coll","path","query","k","mode":"hybrid|keyword|semantic","vector_path","vector","filters"}

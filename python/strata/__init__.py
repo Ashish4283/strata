@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 from urllib.parse import quote
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 __all__ = ["open", "Strata", "StrataError", "Transaction", "ollama_embedder"]
 
 
@@ -39,8 +39,16 @@ def _lib_name() -> str:
     return "libstrata.so"
 
 
+MODEL_FILE = "creative4ai-minilang.smod"
+
+
 def _load() -> ctypes.CDLL:
     here = Path(__file__).resolve().parent
+    if not os.environ.get("STRATA_MODEL"):
+        for m in [here / MODEL_FILE, here.parent.parent / "models" / MODEL_FILE]:
+            if m.is_file():
+                os.environ["STRATA_MODEL"] = str(m)  # read by the engine when it first embeds
+                break
     candidates = [os.environ.get("STRATA_LIB", ""), here / _lib_name(), here.parent.parent / "target" / "release" / _lib_name()]
     for c in candidates:
         if c and Path(c).is_file():
@@ -223,6 +231,12 @@ class Strata:
 
     def vector_index(self, coll: str, path: str = "embedding") -> None:
         self._call("POST", "/api/index", {"coll": coll, "path": path, "vector": True})
+
+    def embed(self, text: str | list[str]) -> list[float] | list[list[float]]:
+        """Vectors from Strata's built-in model (Creative4AI MiniLang when installed)."""
+        if isinstance(text, str):
+            return self._call("POST", "/api/embed", {"text": text})["vectors"][0]
+        return self._call("POST", "/api/embed", {"texts": list(text)})["vectors"]
 
     def text_index(self, coll: str, path: str = "text") -> None:
         """Full-text index: BM25 keywords + built-in embeddings (no model needed)."""
