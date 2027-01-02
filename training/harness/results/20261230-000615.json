@@ -1,0 +1,1250 @@
+{
+ "questions": 34,
+ "provisions": 5135,
+ "models": {
+  "creative4ai-minilang-legal-v3": {
+   "file": "models/creative4ai-minilang-legal.smod",
+   "load_seconds": 104.9,
+   "search_ms": 19.8,
+   "scores": {
+    "meaning": {
+     "h1": 0.265,
+     "h3": 0.324,
+     "h10": 0.5,
+     "rr": 0.332
+    },
+    "words": {
+     "h1": 0.088,
+     "h3": 0.176,
+     "h10": 0.412,
+     "rr": 0.185
+    },
+    "hybrid": {
+     "h1": 0.265,
+     "h3": 0.412,
+     "h10": 0.618,
+     "rr": 0.365
+    },
+    "lawsap old": {
+     "h1": 0.529,
+     "h3": 0.647,
+     "h10": 0.765,
+     "rr": 0.602
+    },
+    "lawsap + meaning": {
+     "h1": 0.559,
+     "h3": 0.706,
+     "h10": 0.794,
+     "rr": 0.636
+    }
+   },
+   "per_question": [
+    {
+     "q": "someone stole my phone",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "thief broke into my house and took jewellery",
+     "meaning": 1,
+     "words": 7,
+     "hybrid": 1,
+     "lawsap old": 8,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "my husband's family is asking for more dowry and torturing me",
+     "meaning": 1,
+     "words": 1,
+     "hybrid": 3,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "my sister died within months of marriage after dowry harassment",
+     "meaning": 1,
+     "words": 1,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "he killed a man",
+     "meaning": 15,
+     "words": null,
+     "hybrid": 15,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "what is the punishment for murder",
+     "meaning": 1,
+     "words": 4,
+     "hybrid": 2,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "he posted lies about me on facebook and ruined my reputation",
+     "meaning": null,
+     "words": 10,
+     "hybrid": 4,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "he is threatening to kill me if I go to court",
+     "meaning": 4,
+     "words": 23,
+     "hybrid": 5,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "a stranger entered my property without permission",
+     "meaning": null,
+     "words": 15,
+     "hybrid": null,
+     "lawsap old": 6,
+     "lawsap + meaning": 6
+    },
+    {
+     "q": "my business partner ran away with the company money I trusted him with",
+     "meaning": null,
+     "words": null,
+     "hybrid": 9,
+     "lawsap old": 4,
+     "lawsap + meaning": 5
+    },
+    {
+     "q": "I paid for a product online and never received it, the seller tricked me",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "he slapped and punched me",
+     "meaning": 19,
+     "words": null,
+     "hybrid": 27,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "they snatched my bag at knifepoint",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "a man touched a woman inappropriately on the bus",
+     "meaning": null,
+     "words": 19,
+     "hybrid": null,
+     "lawsap old": 10,
+     "lawsap + meaning": 10
+    },
+    {
+     "q": "he made obscene gestures and comments at a girl",
+     "meaning": 4,
+     "words": null,
+     "hybrid": 13,
+     "lawsap old": 2,
+     "lawsap + meaning": 2
+    },
+    {
+     "q": "can police arrest me without warrant",
+     "meaning": 1,
+     "words": 12,
+     "hybrid": 4,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "police took me away and didn't tell me why",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "how do I file an FIR",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "how to get bail for a serious offence",
+     "meaning": 2,
+     "words": 1,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I'm afraid I will be arrested, can I get protection in advance",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "police kept me locked up for three days without taking me to a judge",
+     "meaning": 8,
+     "words": 13,
+     "hybrid": 3,
+     "lawsap old": 11,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "the cheque he gave me bounced",
+     "meaning": 3,
+     "words": 15,
+     "hybrid": 6,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "which court takes a cheque bounce case and within what time",
+     "meaning": 1,
+     "words": 5,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I was injured in a road accident, how do I claim money",
+     "meaning": 5,
+     "words": 4,
+     "hybrid": 3,
+     "lawsap old": 3,
+     "lawsap + meaning": 3
+    },
+    {
+     "q": "a car hit my father and drove off, nobody knows who",
+     "meaning": null,
+     "words": 2,
+     "hybrid": 2,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I missed the deadline to file my case, can the court still allow it",
+     "meaning": null,
+     "words": 24,
+     "hybrid": null,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "the time spent getting a copy of the judgment should not count",
+     "meaning": 17,
+     "words": 3,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "is my lawsuit too late",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "what exactly is a lease",
+     "meaning": 1,
+     "words": 18,
+     "hybrid": 7,
+     "lawsap old": 3,
+     "lawsap + meaning": 3
+    },
+    {
+     "q": "how much notice must be given to end a monthly rental",
+     "meaning": 1,
+     "words": 16,
+     "hybrid": 1,
+     "lawsap old": 13,
+     "lawsap + meaning": 2
+    },
+    {
+     "q": "when does a lease come to an end",
+     "meaning": 11,
+     "words": 7,
+     "hybrid": 8,
+     "lawsap old": 2,
+     "lawsap + meaning": 2
+    },
+    {
+     "q": "what counts as a sale of property",
+     "meaning": 4,
+     "words": 4,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I took a loan against my house, what is a mortgage",
+     "meaning": 10,
+     "words": 3,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I want a divorce from my husband",
+     "meaning": 1,
+     "words": 4,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    }
+   ]
+  },
+  "creative4ai-minilang-legal-v1": {
+   "file": "models/creative4ai-minilang-legal-v1.smod",
+   "load_seconds": 114.0,
+   "search_ms": 19.7,
+   "scores": {
+    "meaning": {
+     "h1": 0.235,
+     "h3": 0.353,
+     "h10": 0.588,
+     "rr": 0.33
+    },
+    "words": {
+     "h1": 0.088,
+     "h3": 0.176,
+     "h10": 0.412,
+     "rr": 0.185
+    },
+    "hybrid": {
+     "h1": 0.294,
+     "h3": 0.382,
+     "h10": 0.647,
+     "rr": 0.382
+    },
+    "lawsap old": {
+     "h1": 0.529,
+     "h3": 0.647,
+     "h10": 0.765,
+     "rr": 0.602
+    },
+    "lawsap + meaning": {
+     "h1": 0.529,
+     "h3": 0.647,
+     "h10": 0.765,
+     "rr": 0.598
+    }
+   },
+   "per_question": [
+    {
+     "q": "someone stole my phone",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "thief broke into my house and took jewellery",
+     "meaning": 10,
+     "words": 7,
+     "hybrid": 5,
+     "lawsap old": 8,
+     "lawsap + meaning": 9
+    },
+    {
+     "q": "my husband's family is asking for more dowry and torturing me",
+     "meaning": 1,
+     "words": 1,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "my sister died within months of marriage after dowry harassment",
+     "meaning": 1,
+     "words": 1,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "he killed a man",
+     "meaning": 7,
+     "words": null,
+     "hybrid": 10,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "what is the punishment for murder",
+     "meaning": 1,
+     "words": 4,
+     "hybrid": 2,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "he posted lies about me on facebook and ruined my reputation",
+     "meaning": null,
+     "words": 10,
+     "hybrid": 22,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "he is threatening to kill me if I go to court",
+     "meaning": 11,
+     "words": 23,
+     "hybrid": 5,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "a stranger entered my property without permission",
+     "meaning": null,
+     "words": 15,
+     "hybrid": null,
+     "lawsap old": 6,
+     "lawsap + meaning": 6
+    },
+    {
+     "q": "my business partner ran away with the company money I trusted him with",
+     "meaning": null,
+     "words": null,
+     "hybrid": 17,
+     "lawsap old": 4,
+     "lawsap + meaning": 5
+    },
+    {
+     "q": "I paid for a product online and never received it, the seller tricked me",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "he slapped and punched me",
+     "meaning": 5,
+     "words": null,
+     "hybrid": 10,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "they snatched my bag at knifepoint",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "a man touched a woman inappropriately on the bus",
+     "meaning": 15,
+     "words": 19,
+     "hybrid": 7,
+     "lawsap old": 10,
+     "lawsap + meaning": 10
+    },
+    {
+     "q": "he made obscene gestures and comments at a girl",
+     "meaning": 2,
+     "words": null,
+     "hybrid": 13,
+     "lawsap old": 2,
+     "lawsap + meaning": 2
+    },
+    {
+     "q": "can police arrest me without warrant",
+     "meaning": 1,
+     "words": 12,
+     "hybrid": 4,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "police took me away and didn't tell me why",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "how do I file an FIR",
+     "meaning": 5,
+     "words": null,
+     "hybrid": 18,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "how to get bail for a serious offence",
+     "meaning": 1,
+     "words": 1,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I'm afraid I will be arrested, can I get protection in advance",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "police kept me locked up for three days without taking me to a judge",
+     "meaning": 3,
+     "words": 13,
+     "hybrid": 3,
+     "lawsap old": 11,
+     "lawsap + meaning": 12
+    },
+    {
+     "q": "the cheque he gave me bounced",
+     "meaning": 3,
+     "words": 15,
+     "hybrid": 7,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "which court takes a cheque bounce case and within what time",
+     "meaning": 1,
+     "words": 5,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I was injured in a road accident, how do I claim money",
+     "meaning": 12,
+     "words": 4,
+     "hybrid": 4,
+     "lawsap old": 3,
+     "lawsap + meaning": 3
+    },
+    {
+     "q": "a car hit my father and drove off, nobody knows who",
+     "meaning": 17,
+     "words": 2,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I missed the deadline to file my case, can the court still allow it",
+     "meaning": null,
+     "words": 24,
+     "hybrid": null,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "the time spent getting a copy of the judgment should not count",
+     "meaning": 1,
+     "words": 3,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "is my lawsuit too late",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "what exactly is a lease",
+     "meaning": 1,
+     "words": 18,
+     "hybrid": 5,
+     "lawsap old": 3,
+     "lawsap + meaning": 3
+    },
+    {
+     "q": "how much notice must be given to end a monthly rental",
+     "meaning": 6,
+     "words": 16,
+     "hybrid": 1,
+     "lawsap old": 13,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "when does a lease come to an end",
+     "meaning": 4,
+     "words": 7,
+     "hybrid": 3,
+     "lawsap old": 2,
+     "lawsap + meaning": 2
+    },
+    {
+     "q": "what counts as a sale of property",
+     "meaning": 5,
+     "words": 4,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I took a loan against my house, what is a mortgage",
+     "meaning": 3,
+     "words": 3,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I want a divorce from my husband",
+     "meaning": 6,
+     "words": 4,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    }
+   ]
+  },
+  "creative4ai-minilang-v3": {
+   "file": "models/creative4ai-minilang.smod",
+   "load_seconds": 107.2,
+   "search_ms": 21.7,
+   "scores": {
+    "meaning": {
+     "h1": 0.206,
+     "h3": 0.294,
+     "h10": 0.441,
+     "rr": 0.275
+    },
+    "words": {
+     "h1": 0.088,
+     "h3": 0.176,
+     "h10": 0.412,
+     "rr": 0.185
+    },
+    "hybrid": {
+     "h1": 0.265,
+     "h3": 0.382,
+     "h10": 0.529,
+     "rr": 0.35
+    },
+    "lawsap old": {
+     "h1": 0.529,
+     "h3": 0.647,
+     "h10": 0.765,
+     "rr": 0.602
+    },
+    "lawsap + meaning": {
+     "h1": 0.559,
+     "h3": 0.676,
+     "h10": 0.765,
+     "rr": 0.623
+    }
+   },
+   "per_question": [
+    {
+     "q": "someone stole my phone",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "thief broke into my house and took jewellery",
+     "meaning": 2,
+     "words": 7,
+     "hybrid": 1,
+     "lawsap old": 8,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "my husband's family is asking for more dowry and torturing me",
+     "meaning": 1,
+     "words": 1,
+     "hybrid": 2,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "my sister died within months of marriage after dowry harassment",
+     "meaning": 1,
+     "words": 1,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "he killed a man",
+     "meaning": 19,
+     "words": null,
+     "hybrid": 13,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "what is the punishment for murder",
+     "meaning": 1,
+     "words": 4,
+     "hybrid": 2,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "he posted lies about me on facebook and ruined my reputation",
+     "meaning": null,
+     "words": 10,
+     "hybrid": 23,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "he is threatening to kill me if I go to court",
+     "meaning": null,
+     "words": 23,
+     "hybrid": 8,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "a stranger entered my property without permission",
+     "meaning": null,
+     "words": 15,
+     "hybrid": null,
+     "lawsap old": 6,
+     "lawsap + meaning": 6
+    },
+    {
+     "q": "my business partner ran away with the company money I trusted him with",
+     "meaning": 24,
+     "words": null,
+     "hybrid": 3,
+     "lawsap old": 4,
+     "lawsap + meaning": 4
+    },
+    {
+     "q": "I paid for a product online and never received it, the seller tricked me",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "he slapped and punched me",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "they snatched my bag at knifepoint",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "a man touched a woman inappropriately on the bus",
+     "meaning": null,
+     "words": 19,
+     "hybrid": null,
+     "lawsap old": 10,
+     "lawsap + meaning": 10
+    },
+    {
+     "q": "he made obscene gestures and comments at a girl",
+     "meaning": 3,
+     "words": null,
+     "hybrid": 14,
+     "lawsap old": 2,
+     "lawsap + meaning": 2
+    },
+    {
+     "q": "can police arrest me without warrant",
+     "meaning": 5,
+     "words": 12,
+     "hybrid": 6,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "police took me away and didn't tell me why",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "how do I file an FIR",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "how to get bail for a serious offence",
+     "meaning": 1,
+     "words": 1,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I'm afraid I will be arrested, can I get protection in advance",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "police kept me locked up for three days without taking me to a judge",
+     "meaning": 13,
+     "words": 13,
+     "hybrid": 1,
+     "lawsap old": 11,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "the cheque he gave me bounced",
+     "meaning": 4,
+     "words": 15,
+     "hybrid": 9,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "which court takes a cheque bounce case and within what time",
+     "meaning": 1,
+     "words": 5,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I was injured in a road accident, how do I claim money",
+     "meaning": null,
+     "words": 4,
+     "hybrid": 18,
+     "lawsap old": 3,
+     "lawsap + meaning": 3
+    },
+    {
+     "q": "a car hit my father and drove off, nobody knows who",
+     "meaning": null,
+     "words": 2,
+     "hybrid": 17,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I missed the deadline to file my case, can the court still allow it",
+     "meaning": null,
+     "words": 24,
+     "hybrid": null,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "the time spent getting a copy of the judgment should not count",
+     "meaning": 18,
+     "words": 3,
+     "hybrid": 2,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "is my lawsuit too late",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "what exactly is a lease",
+     "meaning": 1,
+     "words": 18,
+     "hybrid": 7,
+     "lawsap old": 3,
+     "lawsap + meaning": 3
+    },
+    {
+     "q": "how much notice must be given to end a monthly rental",
+     "meaning": 7,
+     "words": 16,
+     "hybrid": 1,
+     "lawsap old": 13,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "when does a lease come to an end",
+     "meaning": 6,
+     "words": 7,
+     "hybrid": 5,
+     "lawsap old": 2,
+     "lawsap + meaning": 2
+    },
+    {
+     "q": "what counts as a sale of property",
+     "meaning": 3,
+     "words": 4,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I took a loan against my house, what is a mortgage",
+     "meaning": 5,
+     "words": 3,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I want a divorce from my husband",
+     "meaning": 1,
+     "words": 4,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    }
+   ]
+  },
+  "hash": {
+   "file": "none",
+   "load_seconds": 3.0,
+   "search_ms": 11.8,
+   "scores": {
+    "meaning": {
+     "h1": 0.0,
+     "h3": 0.059,
+     "h10": 0.088,
+     "rr": 0.044
+    },
+    "words": {
+     "h1": 0.088,
+     "h3": 0.176,
+     "h10": 0.412,
+     "rr": 0.185
+    },
+    "hybrid": {
+     "h1": 0.059,
+     "h3": 0.176,
+     "h10": 0.324,
+     "rr": 0.158
+    },
+    "lawsap old": {
+     "h1": 0.529,
+     "h3": 0.647,
+     "h10": 0.765,
+     "rr": 0.602
+    },
+    "lawsap + meaning": {
+     "h1": 0.529,
+     "h3": 0.647,
+     "h10": 0.765,
+     "rr": 0.597
+    }
+   },
+   "per_question": [
+    {
+     "q": "someone stole my phone",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "thief broke into my house and took jewellery",
+     "meaning": null,
+     "words": 7,
+     "hybrid": 13,
+     "lawsap old": 8,
+     "lawsap + meaning": 8
+    },
+    {
+     "q": "my husband's family is asking for more dowry and torturing me",
+     "meaning": null,
+     "words": 1,
+     "hybrid": 5,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "my sister died within months of marriage after dowry harassment",
+     "meaning": 8,
+     "words": 1,
+     "hybrid": 2,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "he killed a man",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "what is the punishment for murder",
+     "meaning": 2,
+     "words": 4,
+     "hybrid": 2,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "he posted lies about me on facebook and ruined my reputation",
+     "meaning": null,
+     "words": 10,
+     "hybrid": 21,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "he is threatening to kill me if I go to court",
+     "meaning": null,
+     "words": 23,
+     "hybrid": null,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "a stranger entered my property without permission",
+     "meaning": null,
+     "words": 15,
+     "hybrid": 4,
+     "lawsap old": 6,
+     "lawsap + meaning": 6
+    },
+    {
+     "q": "my business partner ran away with the company money I trusted him with",
+     "meaning": null,
+     "words": null,
+     "hybrid": 13,
+     "lawsap old": 4,
+     "lawsap + meaning": 4
+    },
+    {
+     "q": "I paid for a product online and never received it, the seller tricked me",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "he slapped and punched me",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "they snatched my bag at knifepoint",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "a man touched a woman inappropriately on the bus",
+     "meaning": 18,
+     "words": 19,
+     "hybrid": 12,
+     "lawsap old": 10,
+     "lawsap + meaning": 10
+    },
+    {
+     "q": "he made obscene gestures and comments at a girl",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": 2,
+     "lawsap + meaning": 2
+    },
+    {
+     "q": "can police arrest me without warrant",
+     "meaning": 18,
+     "words": 12,
+     "hybrid": 13,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "police took me away and didn't tell me why",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "how do I file an FIR",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "how to get bail for a serious offence",
+     "meaning": 18,
+     "words": 1,
+     "hybrid": 2,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I'm afraid I will be arrested, can I get protection in advance",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "police kept me locked up for three days without taking me to a judge",
+     "meaning": null,
+     "words": 13,
+     "hybrid": null,
+     "lawsap old": 11,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "the cheque he gave me bounced",
+     "meaning": null,
+     "words": 15,
+     "hybrid": 28,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "which court takes a cheque bounce case and within what time",
+     "meaning": 27,
+     "words": 5,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I was injured in a road accident, how do I claim money",
+     "meaning": null,
+     "words": 4,
+     "hybrid": 16,
+     "lawsap old": 3,
+     "lawsap + meaning": 3
+    },
+    {
+     "q": "a car hit my father and drove off, nobody knows who",
+     "meaning": null,
+     "words": 2,
+     "hybrid": 6,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I missed the deadline to file my case, can the court still allow it",
+     "meaning": null,
+     "words": 24,
+     "hybrid": null,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "the time spent getting a copy of the judgment should not count",
+     "meaning": null,
+     "words": 3,
+     "hybrid": 9,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "is my lawsuit too late",
+     "meaning": null,
+     "words": null,
+     "hybrid": null,
+     "lawsap old": null,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "what exactly is a lease",
+     "meaning": null,
+     "words": 18,
+     "hybrid": 22,
+     "lawsap old": 3,
+     "lawsap + meaning": 3
+    },
+    {
+     "q": "how much notice must be given to end a monthly rental",
+     "meaning": null,
+     "words": 16,
+     "hybrid": null,
+     "lawsap old": 13,
+     "lawsap + meaning": null
+    },
+    {
+     "q": "when does a lease come to an end",
+     "meaning": 12,
+     "words": 7,
+     "hybrid": 3,
+     "lawsap old": 2,
+     "lawsap + meaning": 2
+    },
+    {
+     "q": "what counts as a sale of property",
+     "meaning": 11,
+     "words": 4,
+     "hybrid": 4,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I took a loan against my house, what is a mortgage",
+     "meaning": 2,
+     "words": 3,
+     "hybrid": 1,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    },
+    {
+     "q": "I want a divorce from my husband",
+     "meaning": null,
+     "words": 4,
+     "hybrid": 19,
+     "lawsap old": 1,
+     "lawsap + meaning": 1
+    }
+   ]
+  }
+ }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "@creative4ai/strata",
+  "version": "0.6.0",
+  "private": true,
+  "description": "Creative4AI Strata for Node.js: an AI-native database inside your Node process (documents with every version kept, meaning search with Creative4AI MiniLang, vectors, Redis-style key-value). No server, no dependencies.",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "files": ["index.js", "index.d.ts", "strata.node"],
+  "engines": { "node": ">=18" },
+  "scripts": { "build": "node build.js", "test": "node test.js", "bench": "node bench.js" }
+}

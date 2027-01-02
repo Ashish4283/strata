@@ -34,15 +34,25 @@ try:
     db.kv.hset("user:1", {"name": "Ada"})
     assert db.kv.hgetall("user:1") == {"name": "Ada"}
 
-    # text-only memories: no model, no vectors
+    # text-only memories: Strata embeds them itself (Creative4AI MiniLang if installed, else hashing)
+    embedder = db.stats()["embedder"]
     db.remember("The customer asked for a refund on the annual plan", coll="notes", user="u1")
     db.remember("Password reset link was sent", coll="notes", user="u2")
     db.remember("Annual plan refunds take five business days", coll="notes", user="u1")
     hits = db.recall("refund annual plan", k=2, coll="notes")
     assert {h["user"] for h in hits} == {"u1"}, hits
     assert all(h["user"] == "u2" for h in db.recall("refund", k=5, coll="notes", where={"user": "u2"}))
+    # nothing in the notes is about the weather: the similarity floor leaves no semantic hit
+    assert db.search("notes", "weather forecast for Paris", mode="semantic") == [], (embedder, db.search("notes", "weather forecast for Paris", mode="semantic"))
+    assert db.search("notes", "refund", mode="semantic", min_score=0.99) == []
     kw = db.search("notes", "password", mode="keyword")
     assert len(kw) == 1 and "Password" in kw[0][2]["text"]
+    if embedder != "hash":  # meaning, not words: no note says "money back"
+        top = db.search("notes", "how do I get my money back", k=1, mode="semantic")
+        assert top and "refund" in top[0][2]["text"].lower(), top
+    for i in range(30):
+        db.insert("many", {"n": i, "even": i % 2 == 0})
+    assert [d["n"] for _, d in db.find_all("many", {"even": True}, batch=4)] == list(range(0, 30, 2))
 
     # transactions: all or nothing
     with db.transaction() as tx:

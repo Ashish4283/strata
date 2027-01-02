@@ -9,6 +9,11 @@
     db.close()
 
 No server: the Rust engine is loaded as a shared library (strata.dll / libstrata.so / libstrata.dylib).
+
+Text search understands meaning when the Creative4AI MiniLang model file (creative4ai-minilang.smod)
+is installed; it ships separately from this package. Strata looks for it at STRATA_MODEL (a file or
+a folder; "none" turns it off), next to this package, in ~/.strata/models and in ./models. Without
+it, text search uses keywords plus a hashing embedder.
 """
 from __future__ import annotations
 
@@ -21,7 +26,7 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 from urllib.parse import quote
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 __all__ = ["open", "Strata", "StrataError", "Transaction", "ollama_embedder"]
 
 
@@ -45,6 +50,8 @@ MODEL_FILE = "creative4ai-minilang.smod"
 def _load() -> ctypes.CDLL:
     here = Path(__file__).resolve().parent
     if not os.environ.get("STRATA_MODEL"):
+        # The engine itself searches next to the program (python.exe here), ~/.strata/models and
+        # ./models; these places only make sense from Python.
         for m in [here / MODEL_FILE, here.parent.parent / "models" / MODEL_FILE]:
             if m.is_file():
                 os.environ["STRATA_MODEL"] = str(m)  # read by the engine when it first embeds
@@ -207,9 +214,23 @@ class Strata:
     def delete(self, coll: str, id: int) -> bool:
         return self._call("POST", "/api/delete", {"coll": coll, "id": int(id)})["deleted"]
 
-    def find(self, coll: str, where: Any = None, limit: int = 100) -> list[tuple[int, dict]]:
-        r = self._call("POST", "/api/find", {"coll": coll, "filters": _filters(where), "limit": limit})
+    def find(self, coll: str, where: Any = None, limit: int = 100, after: int | None = None) -> list[tuple[int, dict]]:
+        """Documents matching `where`, by id (at most 10,000 per call; pass the last id as `after` for more)."""
+        body = {"coll": coll, "filters": _filters(where), "limit": limit}
+        if after is not None:
+            body["after"] = int(after)
+        r = self._call("POST", "/api/find", body)
         return [(x["id"], x["doc"]) for x in r["rows"]]
+
+    def find_all(self, coll: str, where: Any = None, batch: int = 1000) -> Iterable[tuple[int, dict]]:
+        """Every document matching `where`, page by page."""
+        after = None
+        while True:
+            rows = self.find(coll, where, batch, after)
+            yield from rows
+            if len(rows) < batch:
+                return
+            after = rows[-1][0]
 
     def scan(self, coll: str, batch: int = 500) -> Iterable[tuple[int, dict]]:
         after = None
@@ -243,12 +264,16 @@ class Strata:
         self._call("POST", "/api/index", {"coll": coll, "path": path, "text": True})
 
     def search(self, coll: str, query: str, k: int = 10, path: str = "text", mode: str = "hybrid",
-               vector: Sequence[float] | None = None, vector_path: str = "embedding", where: Any = None) -> list[tuple[int, float, dict]]:
+               vector: Sequence[float] | None = None, vector_path: str = "embedding", where: Any = None,
+               min_score: float | None = None) -> list[tuple[int, float, dict]]:
         """Search a text-indexed field. mode: hybrid (default), keyword or semantic.
-        Pass `vector` (your model's embedding of the query) to fuse with your own vector field."""
+        Pass `vector` (your model's embedding of the query) to fuse with your own vector field.
+        `min_score` drops semantic hits less similar than this (default: the model's measured floor)."""
         body = {"coll": coll, "path": path, "query": query, "k": k, "mode": mode, "filters": _filters(where), "vector_path": vector_path}
         if vector is not None:
             body["vector"] = list(map(float, vector))
+        if min_score is not None:
+            body["min_score"] = float(min_score)
         return [(x["id"], x["score"], x["doc"]) for x in self._call("POST", "/api/search", body)["rows"]]
 
     def transaction(self) -> "Transaction":
@@ -289,13 +314,13 @@ class Strata:
         return self.insert(coll, doc)
 
     def recall(self, query: str | Sequence[float], k: int = 5, coll: str = "memories", where: Any = None,
-               embedding: Sequence[float] | None = None) -> list[dict]:
+               embedding: Sequence[float] | None = None, min_score: float | None = None) -> list[dict]:
         """The k most relevant memories, best first. `query` is text (hybrid search; add `embedding`
         to fuse your model's vectors) or a vector (pure vector search)."""
         strip = lambda d: {a: b for a, b in d.items() if a != "embedding"}
         if isinstance(query, str):
             self._memory_ready(coll, False)
-            rows = self.search(coll, query, k, "text", "hybrid", embedding, "embedding", where)
+            rows = self.search(coll, query, k, "text", "hybrid", embedding, "embedding", where, min_score)
         else:
             rows = self.nearest(coll, query, k, "embedding", where)
         return [{"id": i, "score": s, **strip(d)} for i, s, d in rows]
@@ -309,7 +334,7 @@ class Strata:
         """Write a collection (optionally filtered) as JSON Lines for training. Returns rows written."""
         n = 0
         with builtins_open(out_path, "w", encoding="utf-8") as f:
-            rows = self.find(coll, where, limit=10_000) if where else self.scan(coll)
+            rows = self.find_all(coll, where) if where else self.scan(coll)
             for _id, doc in rows:
                 f.write(json.dumps(doc, ensure_ascii=False) + "\n")
                 n += 1

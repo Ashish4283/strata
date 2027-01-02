@@ -6,6 +6,10 @@ python/strata/*.so
 python/strata/*.dylib
 training/data/
 training/*.log
-models/*-v1.*
-models/*.smod
-models/*.reference.json
+# Creative4AI MiniLang ships separately: model weights never go into this repository.
+*.smod
+*.reference.json
+*.smod.tmp
+node/strata.node
+node/node_modules/
+my-data/

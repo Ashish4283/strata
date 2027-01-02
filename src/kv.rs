@@ -2,11 +2,12 @@
 //! plus a small document cache that sits in front of the on-disk database.
 //!
 //! KV data lives in RAM. `save_to` / `load_from` move it into and out of the durable
-//! database (collection `_kv`), which is the bridge between memory and disk.
+//! database (collection `_kv`), which is the bridge between memory and disk. A save writes only
+//! the keys that changed, in one atomic batch: a crash during a save keeps the previous state.
 
-use crate::db::Db;
+use crate::db::{Db, Write};
 use crate::json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -52,9 +53,20 @@ impl std::fmt::Display for KvError {
     }
 }
 
+/// The collection that holds saved keys.
+pub const KV_COLL: &str = "_kv";
+
 #[derive(Default)]
 pub struct Kv {
     map: HashMap<String, Entry>,
+    /// Keys changed since the last save.
+    dirty: HashSet<String>,
+    /// After FLUSHALL: every key counts as changed.
+    all_dirty: bool,
+    /// key -> id of its saved document in `_kv`
+    doc_ids: HashMap<String, u64>,
+    /// Saved documents to remove at the next save (duplicates and expired keys).
+    orphans: Vec<u64>,
 }
 
 /// Simple glob: `*` any run, `?` one character.
@@ -84,6 +96,12 @@ pub fn glob(pat: &str, s: &str) -> bool {
 }
 
 impl Kv {
+    fn touch(&mut self, key: &str) {
+        if !self.all_dirty && !self.dirty.contains(key) {
+            self.dirty.insert(key.to_string());
+        }
+    }
+
     fn live(&mut self, key: &str) -> Option<&mut Entry> {
         let expired = matches!(self.map.get(key), Some(e) if e.expires_ms.is_some_and(|x| x <= now_ms()));
         if expired {
@@ -93,7 +111,8 @@ impl Kv {
     }
 
     pub fn set(&mut self, key: &str, val: &str, ttl_ms: Option<u64>) {
-        self.map.insert(key.to_string(), Entry { item: Item::Str(val.to_string()), expires_ms: ttl_ms.map(|t| now_ms() + t) });
+        self.map.insert(key.to_string(), Entry { item: Item::Str(val.to_string()), expires_ms: ttl_ms.map(|t| now_ms().saturating_add(t)) });
+        self.touch(key);
     }
 
     pub fn get(&mut self, key: &str) -> Result<Option<String>, KvError> {
@@ -109,7 +128,11 @@ impl Kv {
     }
 
     pub fn del(&mut self, key: &str) -> bool {
-        self.live(key).is_some() && self.map.remove(key).is_some()
+        let gone = self.live(key).is_some() && self.map.remove(key).is_some();
+        if gone {
+            self.touch(key);
+        }
+        gone
     }
 
     pub fn exists(&mut self, key: &str) -> bool {
@@ -127,28 +150,37 @@ impl Kv {
             Some(e) => e.item = Item::Str(n.to_string()),
             None => self.set(key, &n.to_string(), None),
         }
+        self.touch(key);
         Ok(n)
     }
 
     /// Set a time to live; false when the key does not exist.
     pub fn expire(&mut self, key: &str, ttl_ms: u64) -> bool {
-        match self.live(key) {
+        let found = match self.live(key) {
             Some(e) => {
-                e.expires_ms = Some(now_ms() + ttl_ms);
+                e.expires_ms = Some(now_ms().saturating_add(ttl_ms));
                 true
             }
             None => false,
+        };
+        if found {
+            self.touch(key);
         }
+        found
     }
 
     pub fn persist(&mut self, key: &str) -> bool {
-        match self.live(key) {
+        let changed = match self.live(key) {
             Some(e) if e.expires_ms.is_some() => {
                 e.expires_ms = None;
                 true
             }
             _ => false,
+        };
+        if changed {
+            self.touch(key);
         }
+        changed
     }
 
     /// Remaining ms: -2 no key, -1 no expiry.
@@ -168,8 +200,10 @@ impl Kv {
         k
     }
 
+    /// Live keys (no sorting, no copies).
     pub fn len(&mut self) -> usize {
-        self.keys("*").len()
+        let now = now_ms();
+        self.map.values().filter(|e| !e.expires_ms.is_some_and(|x| x <= now)).count()
     }
 
     pub fn is_empty(&mut self) -> bool {
@@ -178,21 +212,25 @@ impl Kv {
 
     pub fn flush(&mut self) {
         self.map.clear();
+        self.dirty.clear();
+        self.all_dirty = true;
     }
 
     pub fn push(&mut self, key: &str, vals: &[String], left: bool) -> Result<usize, KvError> {
         if self.live(key).is_none() {
             self.map.insert(key.to_string(), Entry { item: Item::List(VecDeque::new()), expires_ms: None });
         }
-        match &mut self.live(key).unwrap().item {
+        let n = match &mut self.live(key).unwrap().item {
             Item::List(l) => {
                 for v in vals {
                     if left { l.push_front(v.clone()) } else { l.push_back(v.clone()) }
                 }
-                Ok(l.len())
+                l.len()
             }
-            _ => Err(KvError::WrongType),
-        }
+            _ => return Err(KvError::WrongType),
+        };
+        self.touch(key);
+        Ok(n)
     }
 
     pub fn pop(&mut self, key: &str, left: bool) -> Result<Option<String>, KvError> {
@@ -207,6 +245,7 @@ impl Kv {
         if empty {
             self.map.remove(key);
         }
+        self.touch(key);
         Ok(out)
     }
 
@@ -227,10 +266,12 @@ impl Kv {
         if self.live(key).is_none() {
             self.map.insert(key.to_string(), Entry { item: Item::Hash(HashMap::new()), expires_ms: None });
         }
-        match &mut self.live(key).unwrap().item {
-            Item::Hash(h) => Ok(pairs.iter().filter(|(f, v)| h.insert(f.clone(), v.clone()).is_none()).count()),
-            _ => Err(KvError::WrongType),
-        }
+        let n = match &mut self.live(key).unwrap().item {
+            Item::Hash(h) => pairs.iter().filter(|(f, v)| h.insert(f.clone(), v.clone()).is_none()).count(),
+            _ => return Err(KvError::WrongType),
+        };
+        self.touch(key);
+        Ok(n)
     }
 
     pub fn hget(&mut self, key: &str, field: &str) -> Result<Option<String>, KvError> {
@@ -250,49 +291,90 @@ impl Kv {
         if empty {
             self.map.remove(key);
         }
+        if n > 0 {
+            self.touch(key);
+        }
         Ok(n)
     }
 
-    /// Write every live key into the durable database (collection `_kv`), replacing what was there.
-    pub fn save_to(&mut self, db: &mut Db) -> io::Result<usize> {
-        let keys = self.keys("*");
-        let old = db.ids("_kv", None, usize::MAX);
-        for id in old {
-            db.delete("_kv", id)?;
-        }
-        let mut docs = Vec::with_capacity(keys.len());
-        for k in &keys {
-            let e = &self.map[k];
-            let v = match &e.item {
-                Item::Str(s) => Value::Str(s.clone()),
-                Item::List(l) => Value::Arr(l.iter().map(|x| Value::Str(x.clone())).collect()),
-                Item::Hash(h) => {
-                    let mut f: Vec<(String, Value)> = h.iter().map(|(a, b)| (a.clone(), Value::Str(b.clone()))).collect();
-                    f.sort_by(|a, b| a.0.cmp(&b.0));
-                    Value::Obj(f)
-                }
-            };
-            docs.push(Value::Obj(vec![
-                ("key".into(), Value::Str(k.clone())),
-                ("type".into(), Value::Str(e.item.kind().into())),
-                ("value".into(), v),
-                ("expires_ms".into(), e.expires_ms.map(|x| Value::Num(x as f64)).unwrap_or(Value::Null)),
-            ]));
-        }
-        if !docs.is_empty() {
-            db.insert_many("_kv", docs)?;
-        }
-        Ok(keys.len())
+    fn saved_form(&self, k: &str) -> Value {
+        let e = &self.map[k];
+        let v = match &e.item {
+            Item::Str(s) => Value::Str(s.clone()),
+            Item::List(l) => Value::Arr(l.iter().map(|x| Value::Str(x.clone())).collect()),
+            Item::Hash(h) => {
+                let mut f: Vec<(String, Value)> = h.iter().map(|(a, b)| (a.clone(), Value::Str(b.clone()))).collect();
+                f.sort_by(|a, b| a.0.cmp(&b.0));
+                Value::Obj(f)
+            }
+        };
+        Value::Obj(vec![
+            ("key".into(), Value::Str(k.to_string())),
+            ("type".into(), Value::Str(e.item.kind().into())),
+            ("value".into(), v),
+            ("expires_ms".into(), e.expires_ms.map(|x| Value::Num(x as f64)).unwrap_or(Value::Null)),
+        ])
     }
 
-    /// Load keys saved by `save_to` (expired ones are skipped).
+    /// Write the keys changed since the last save into the durable database (collection `_kv`),
+    /// all in one atomic batch. Returns how many keys are live.
+    pub fn save_to(&mut self, db: &mut Db) -> io::Result<usize> {
+        let now = now_ms();
+        self.map.retain(|_, e| !e.expires_ms.is_some_and(|x| x <= now));
+        let coll = || KV_COLL.to_string();
+        let mut writes = Vec::new();
+        // Saved copies of keys that are gone (deleted, expired, flushed).
+        let gone: Vec<String> = self.doc_ids.keys().filter(|k| !self.map.contains_key(*k)).cloned().collect();
+        for k in &gone {
+            let id = self.doc_ids[k];
+            if db.exists(KV_COLL, id) {
+                writes.push(Write::Delete { coll: coll(), id });
+            }
+        }
+        for &id in &self.orphans {
+            if db.exists(KV_COLL, id) {
+                writes.push(Write::Delete { coll: coll(), id });
+            }
+        }
+        let changed: Vec<String> = if self.all_dirty { self.map.keys().cloned().collect() } else { self.dirty.iter().filter(|k| self.map.contains_key(*k)).cloned().collect() };
+        let mut new_ids: Vec<(String, usize)> = Vec::new(); // key -> position of its insert
+        for k in changed {
+            let doc = self.saved_form(&k);
+            match self.doc_ids.get(&k) {
+                Some(&id) if db.exists(KV_COLL, id) => writes.push(Write::Update { coll: coll(), id, doc }),
+                _ => {
+                    new_ids.push((k, writes.len()));
+                    writes.push(Write::Insert { coll: coll(), doc });
+                }
+            }
+        }
+        let ids = db.write_batch(writes)?;
+        for k in gone {
+            self.doc_ids.remove(&k);
+        }
+        for (k, i) in new_ids {
+            if let Some(Some(id)) = ids.get(i) {
+                self.doc_ids.insert(k, *id);
+            }
+        }
+        self.orphans.clear();
+        self.dirty.clear();
+        self.all_dirty = false;
+        Ok(self.map.len())
+    }
+
+    /// Load keys saved by `save_to` (expired ones are skipped, and removed at the next save).
     pub fn load_from(&mut self, db: &Db) -> io::Result<usize> {
         let now = now_ms();
         let mut n = 0;
-        for (_, d) in db.find("_kv", &[], usize::MAX)? {
+        for (id, d) in db.find(KV_COLL, &[], usize::MAX)? {
             let (Some(Value::Str(k)), Some(Value::Str(t)), Some(v)) = (d.get("key"), d.get("type"), d.get("value")) else { continue };
+            if let Some(old) = self.doc_ids.insert(k.clone(), id) {
+                self.orphans.push(old); // an older copy of the same key
+            }
             let expires_ms = d.get("expires_ms").and_then(|x| x.as_f64()).map(|x| x as u64);
             if expires_ms.is_some_and(|x| x <= now) {
+                self.map.remove(k);
                 continue;
             }
             let item = match (t.as_str(), v) {
@@ -404,6 +486,41 @@ mod tests {
         assert_eq!(kv.hget("h", "g"), Ok(Some("2".into())));
         assert_eq!(kv.hdel("h", &v(&["f", "g"])), Ok(2));
         assert!(!kv.exists("h"));
+    }
+
+    #[test]
+    fn saves_only_changes_atomically_and_reloads() {
+        let dir = std::env::temp_dir().join(format!("strata-kv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut db = Db::open(&dir).unwrap();
+        let mut kv = Kv::default();
+        for i in 0..50 {
+            kv.set(&format!("k{i}"), "v", None);
+        }
+        kv.push("list", &["a".into()], false).unwrap();
+        kv.save_to(&mut db).unwrap();
+        let seq = db.seq();
+        kv.set("k3", "changed", None);
+        kv.del("k4");
+        kv.save_to(&mut db).unwrap();
+        assert!(db.seq() - seq <= 2, "one update and one delete, not a rewrite of every key");
+        kv.save_to(&mut db).unwrap();
+        drop(db);
+        let db = Db::open(&dir).unwrap();
+        let mut back = Kv::default();
+        assert_eq!(back.load_from(&db).unwrap(), 50);
+        assert_eq!(back.get("k3"), Ok(Some("changed".into())));
+        assert_eq!(back.get("k4"), Ok(None));
+        assert_eq!(back.range("list", 0, -1), Ok(vec!["a".to_string()]));
+        drop(db);
+        let mut db = Db::open(&dir).unwrap();
+        back.flush();
+        back.set("only", "1", None);
+        back.save_to(&mut db).unwrap();
+        let mut again = Kv::default();
+        assert_eq!(again.load_from(&db).unwrap(), 1);
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

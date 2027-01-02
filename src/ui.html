@@ -47,7 +47,8 @@ tr.click{cursor:pointer}tr.click:hover{background:#161b25}
 </aside>
 <main>
   <nav>
-    <button data-t="browse" class="on" onclick="tab('browse')">Documents</button>
+    <button data-t="try" class="on" onclick="tab('try')">Test</button>
+    <button data-t="browse" onclick="tab('browse')">Documents</button>
     <button data-t="query" onclick="tab('query')">Query</button>
     <button data-t="search" onclick="tab('search')">Text search</button>
     <button data-t="vector" onclick="tab('vector')">Vector search</button>
@@ -57,7 +58,31 @@ tr.click{cursor:pointer}tr.click:hover{background:#161b25}
   </nav>
   <div id="msg"></div>
 
-  <section class="tab on" id="t-browse">
+  <section class="tab on" id="t-try">
+    <style>.step{border:1px solid #2a3140;border-radius:10px;padding:14px 16px;margin-bottom:14px}
+      .step h3{margin:0 0 4px}.step p{margin:4px 0 10px}.note{padding:6px 10px;border-bottom:1px solid #222a36}
+      .num{display:inline-block;width:24px;height:24px;border-radius:12px;background:#2d5aa0;color:#fff;text-align:center;line-height:24px;margin-right:8px;font-size:13px}</style>
+    <div id="tryStatus" class="muted" style="margin-bottom:12px">Checking…</div>
+    <div class="step"><h3><span class="num">1</span>The sample notes</h3>
+      <p class="muted">Strata keeps 12 short example notes here so you have something to search. They are saved in the collection <b>try_samples</b> (left side).</p>
+      <div id="tryNotes" class="muted">Loading…</div>
+      <div class="row" style="margin-top:10px"><button class="b" onclick="tryClear()">Remove the sample notes</button>
+        <button class="b" onclick="trySample()">Put them back</button></div></div>
+    <div class="step"><h3><span class="num">2</span>Search by meaning</h3>
+      <p class="muted">Type a question in everyday words, or press one of the examples. The <b>left</b> column finds notes that <i>mean</i> the same thing, even with different words. The <b>right</b> column is old-style search that needs the same words.</p>
+      <div class="row"><input id="tryQ" style="flex:1;min-width:260px" placeholder="Type a question, e.g. how can I get out of jail" onkeydown="if(event.key==='Enter')tryAsk()">
+        <button class="b p" onclick="tryAsk()">Search</button></div>
+      <div class="row" id="tryChips" style="margin-top:6px"></div>
+      <div id="tryOut" style="margin-top:12px"></div></div>
+    <div class="step"><h3><span class="num">3</span>Check that everything works</h3>
+      <p class="muted">Runs 7 quick tests (save, read, history, filter, transactions, key-value, meaning search). Each should show ✅.</p>
+      <button class="b" onclick="tryCheck()">Run self-check</button><div id="tryCheckOut" style="margin-top:10px"></div></div>
+    <div class="step"><h3><span class="num">4</span>Measure the speed</h3>
+      <p class="muted">Times reads, writes and searches. Smaller numbers are faster (1 ms = one thousandth of a second).</p>
+      <button class="b" onclick="trySpeed()">Run speed test</button><div id="trySpeedOut" style="margin-top:10px"></div></div>
+  </section>
+
+  <section class="tab" id="t-browse">
     <div class="row"><span id="bTitle" class="muted">Pick a collection</span>
       <span style="flex:1"></span>
       <button class="b" onclick="page(-1)">Prev</button><button class="b" onclick="page(1)">Next</button>
@@ -128,13 +153,78 @@ let coll=null, after=[], cursor=null;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function msg(t,cls){$('msg').innerHTML=t?`<span class="${cls||''}">${esc(t)}</span>`:''}
-async function api(path,body){
-  const r=await fetch(path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+async function api(path,body,retry){
+  const h={}; const pw=sessionStorage.getItem('strata-pw'); if(pw) h['Authorization']='Bearer '+pw;
+  if(body!==undefined) h['Content-Type']='application/json';
+  const r=await fetch(path,body===undefined?{headers:h}:{method:'POST',headers:h,body:JSON.stringify(body)});
+  if(r.status===401&&!retry){const p=prompt('This Strata server needs its password');
+    if(p){sessionStorage.setItem('strata-pw',p); return api(path,body,true);}}
+  if(r.status===401) sessionStorage.removeItem('strata-pw');
   const j=await r.json(); if(!r.ok) throw new Error(j.error||r.status); return j;
 }
 function tab(t){document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
   document.querySelectorAll('.tab').forEach(s=>s.classList.toggle('on',s.id==='t-'+t)); msg(''); if(t==='kv')kvKeys();}
 function fmtBytes(n){return n>1e6?(n/1e6).toFixed(1)+' MB':n>1e3?(n/1e3).toFixed(1)+' KB':n+' B'}
+// ---- Test tab: one-click checks for people trying Strata
+const TRY='try_samples', WEAK=0.31;
+const SAMPLES=['The accused may apply for bail before the Sessions Court','Anticipatory bail protects a person from arrest in a non-bailable case',
+ 'A tenant must give thirty days written notice to end the lease','The landlord cannot cut off water or electricity to force a tenant out',
+ 'Dowry demands and cruelty by the husband are offences under criminal law','A woman facing domestic violence can ask the magistrate for a protection order',
+ 'Annual plan refunds take five business days','The password reset link was sent to the registered email',
+ 'Cheque bounce: the payee must send a legal notice within thirty days','Consumer complaints up to fifty lakh rupees go to the District Commission',
+ 'Hearing adjourned; the next date is fixed for the 14th','Server backups run every night at 2 am'];
+const ASKS=['how can I get out of jail','my landlord is throwing me out','husband harasses me for money','how do I get my money back','my cheque was returned unpaid'];
+async function tryStatus(){try{const s=await api('/api/stats');
+  $('tryStatus').innerHTML=`Strata <b>${esc(s.version)}</b> · meaning model: <b>${esc(s.embedder)}</b>`+(s.embedder==='hash'?' <span class="err">(no model file found: search works by words only)</span>':'')+
+   ` · ${s.documents} documents`+(s.read_only_reason?` · <span class="err">read-only: ${esc(s.read_only_reason)}</span>`:'');}catch(e){$('tryStatus').textContent='server unreachable'}}
+$('tryChips').innerHTML=ASKS.map(a=>`<button class="b" onclick="$('tryQ').value=this.textContent;tryAsk()">${esc(a)}</button>`).join('');
+async function trySample(){try{await api('/api/index',{coll:TRY,path:'text',text:true});
+  const have=await api('/api/list?coll='+TRY+'&limit=100');
+  if(!have.length) await api('/api/insert',{coll:TRY,doc:SAMPLES.map(t=>({text:t}))});
+  tryShow(); tryStatus(); colls();}catch(e){$('tryNotes').innerHTML=`<span class="err">${esc(e.message)}</span>`}}
+async function tryShow(){const rows=await api('/api/list?coll='+TRY+'&limit=100');
+  $('tryNotes').innerHTML=rows.length?rows.map(r=>`<div class="note">${esc(r.doc.text)}</div>`).join(''):'No sample notes. Press "Put them back".';}
+async function tryClear(){try{const rows=await api('/api/list?coll='+TRY+'&limit=1000');
+  for(const r of rows) await api('/api/delete',{coll:TRY,id:r.id}); tryShow(); tryStatus(); colls();}catch(e){msg(e.message,'err')}}
+async function tryAsk(){const q=$('tryQ').value.trim(); if(!q) return;
+  try{const run=async mode=>{const t0=performance.now(); const r=await api('/api/search',{coll:TRY,path:'text',query:q,k:3,mode}); r.ms=(performance.now()-t0).toFixed(1); return r;};
+    const [m,k]=await Promise.all([run('semantic'),run('keyword')]);
+    const list=(r,label,note)=>`<div style="flex:1;min-width:280px"><h3>${label} <span class="muted">${r.ms} ms</span></h3><p class="muted">${note}</p>`+
+      rowsHtml(r.rows,label==='By meaning')+'</div>';
+    const rowsHtml=(rows,sem)=>{const row=x=>`<div class="coll" style="cursor:default"><span>${esc(x.doc.text||JSON.stringify(x.doc))}</span><small>${(+x.score).toFixed(2)}</small></div>`;
+      if(!rows.length) return '<p class="muted">Nothing found</p>';
+      if(!sem) return rows.map(row).join('');
+      const good=rows.filter(x=>x.score>=WEAK), weak=rows.filter(x=>x.score<WEAK);
+      return (good.length?good.map(row).join(''):'<p><b>No good match.</b> None of the notes is about this.</p>')+
+        (weak.length?`<p class="muted" style="margin-top:8px">Weak guesses (score under ${WEAK}, probably not related):</p><div style="opacity:.45">${weak.map(row).join('')}</div>`:'');};
+    $('tryOut').innerHTML='<div class="row" style="align-items:flex-start;gap:16px">'+list(m,'By meaning','Creative4AI MiniLang: finds notes that mean the same thing')+list(k,'By words','Keyword search: only notes sharing the words')+'</div>';
+  }catch(e){$('tryOut').innerHTML=`<p class="err">${esc(e.message)}${/no text index/.test(e.message)?' — press "Put them back" in step 1 first':''}</p>`}}
+async function tryCheck(){const out=[]; const ok=(name,pass,d)=>out.push(`<div>${pass?'✅':'❌'} ${esc(name)} <span class="muted">${esc(d||'')}</span></div>`);
+  const c='try_check_'+Date.now();
+  try{const id=(await api('/api/insert',{coll:c,doc:{name:'Ada',age:36}})).id; ok('Save a document',id===0);
+    ok('Read it back',(await api(`/api/doc?coll=${c}&id=0`)).doc.name==='Ada');
+    await api('/api/update',{coll:c,id:0,doc:{name:'Ada',age:37}}); const h=await api(`/api/history?coll=${c}&id=0`);
+    ok('Every version kept',h.length===2&&h[0].doc.age===36,'old version still readable');
+    await api('/api/index',{coll:c,path:'age'}); ok('Filter with an index',(await api('/api/find',{coll:c,filters:[{path:'age',op:'>',value:30}]})).rows.length===1);
+    let refused=false; try{await api('/api/batch',{writes:[{op:'update',coll:c,id:0,doc:{age:1}},{op:'delete',coll:c,id:99}]})}catch(e){refused=true}
+    ok('Transactions are all-or-nothing',refused&&(await api(`/api/doc?coll=${c}&id=0`)).doc.age===37);
+    await api('/api/kv',{cmd:['SET','try:key','hello','EX','60']}); ok('Key-value store',(await api('/api/kv',{cmd:['GET','try:key']})).result==='hello');
+    await trySample(); const r=await api('/api/search',{coll:TRY,path:'text',query:'how can I get out of jail',k:1,mode:'semantic'});
+    ok('Search by meaning',r.rows.length&&/bail/i.test(r.rows[0].doc.text),r.rows.length?'found: '+r.rows[0].doc.text:'nothing found');
+    await api('/api/delete',{coll:c,id:0});
+  }catch(e){ok('Unexpected error',false,e.message)}
+  $('tryCheckOut').innerHTML=out.join(''); tryShow(); colls();}
+async function trySpeed(){$('trySpeedOut').innerHTML='<p class="muted">Measuring…</p>';
+  const c='try_speed'; const n=300; const t=()=>performance.now();
+  try{await api('/api/insert',{coll:c,doc:{x:1}}); let a=t(); for(let i=0;i<n;i++) await api(`/api/doc?coll=${c}&id=0`); const read=(t()-a)/n;
+    a=t(); for(let i=0;i<n;i++) await api('/api/kv',{cmd:['SET','try:speed',String(i)]}); const kv=(t()-a)/n;
+    await trySample(); a=t(); let srv=0; for(let i=0;i<20;i++) srv+=(await api('/api/search',{coll:TRY,path:'text',query:ASKS[i%ASKS.length],k:3})).ms; const s=(t()-a)/20;
+    $('trySpeedOut').innerHTML=`<h3>Speed (from this browser, over HTTP)</h3><table><tr><th>Operation</th><th>Time</th></tr>
+      <tr><td>Read a document</td><td>${read.toFixed(2)} ms</td></tr><tr><td>Key-value write</td><td>${kv.toFixed(2)} ms</td></tr>
+      <tr><td>Meaning search</td><td>${s.toFixed(1)} ms</td></tr></table>
+      <p class="muted">Most of these milliseconds are the browser and network. Inside a Node app (the npm package) a read takes about 0.01 ms.</p>`;
+  }catch(e){$('trySpeedOut').innerHTML=`<p class="err">${esc(e.message)}</p>`}}
+trySample();
 async function stats(){try{const s=await api('/api/stats');
   $('stats').innerHTML=[['documents',s.documents],['versions',s.versions],['seq',s.seq],['log',fmtBytes(s.log_bytes)],['snapshot',fmtBytes(s.snap_bytes)],
    ['RAM keys',s.kv_keys],['cached docs',s.cached_docs],['cache hits',s.cache_hits]].map(([k,v])=>`<span>${k} <b>${esc(v)}</b></span>`).join('');

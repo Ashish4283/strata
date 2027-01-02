@@ -24,13 +24,19 @@ Commands (JSON is written inline):
   list                                        collections, sizes, indexes
   stats | compact | bench <n> | help | quit";
 
+const SERVE_USAGE: &str = "strata serve <data-dir> [--port 7070] [--redis-port 6380] [--host 127.0.0.1] [--cache 100000]
+                          [--allow-origin https://app.example] [--compact-at 1024 (MB of log; 0 = never)]
+                          [--password-file <file>] [--max-clients 1000] [--insecure-no-password]
+  The password can also come from the STRATA_PASSWORD environment variable. Listening on an
+  address other than localhost needs a password (or --insecure-no-password on a trusted network).";
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(|s| s.as_str()) == Some("serve") {
         std::process::exit(serve_cmd(&args[2..]));
     }
     let Some(dir) = args.get(1) else {
-        eprintln!("usage: strata <data-dir> [-c \"command\"]\n       strata serve <data-dir> [--port 7070] [--redis-port 6380] [--host 127.0.0.1] [--cache 100000]\n\n{HELP}");
+        eprintln!("usage: strata <data-dir> [-c \"command\"]\n       {SERVE_USAGE}\n\n{HELP}");
         std::process::exit(2);
     };
     let mut db = match Db::open(dir) {
@@ -51,7 +57,7 @@ fn main() {
     let stdin = io::stdin();
     let interactive = std::io::IsTerminal::is_terminal(&stdin);
     if interactive {
-        println!("Creative4AI Strata 0.2 · {dir} · type help");
+        println!("Creative4AI Strata {} · {dir} · type help", env!("CARGO_PKG_VERSION"));
     }
     loop {
         if interactive {
@@ -362,18 +368,44 @@ fn bench(n: usize) -> io::Result<()> {
 
 fn serve_cmd(a: &[String]) -> i32 {
     let Some(dir) = a.first() else {
-        eprintln!("usage: strata serve <data-dir> [--port 7070] [--redis-port 6380] [--host 127.0.0.1] [--cache 100000]");
+        eprintln!("usage: {SERVE_USAGE}");
         return 2;
     };
     let (mut host, mut port, mut rport, mut cache) = ("127.0.0.1".to_string(), 7070u16, 6380u16, 100_000usize);
+    let mut opts = strata::server::ServeOptions { handle_signals: true, ..Default::default() };
+    opts.password = std::env::var("STRATA_PASSWORD").ok().filter(|p| !p.is_empty());
+    let mut insecure = false;
     let mut i = 1;
     while i < a.len() {
-        let v = a.get(i + 1).cloned().unwrap_or_default();
+        if a[i] == "--insecure-no-password" {
+            insecure = true;
+            i += 1;
+            continue;
+        }
+        let Some(v) = a.get(i + 1).cloned() else {
+            eprintln!("{} needs a value", a[i]);
+            return 2;
+        };
+        let num = |v: &str| v.parse::<u64>().ok();
         match a[i].as_str() {
             "--host" => host = v,
-            "--port" => port = v.parse().unwrap_or(port),
-            "--redis-port" => rport = v.parse().unwrap_or(rport),
-            "--cache" => cache = v.parse().unwrap_or(cache),
+            "--port" => port = num(&v).and_then(|x| u16::try_from(x).ok()).unwrap_or(port),
+            "--redis-port" => rport = num(&v).and_then(|x| u16::try_from(x).ok()).unwrap_or(rport),
+            "--cache" => cache = num(&v).map(|x| x as usize).unwrap_or(cache),
+            "--allow-origin" => opts.allow_origins.push(v.trim_end_matches('/').to_string()),
+            "--compact-at" => opts.compact_at = num(&v).map(|mb| mb << 20).unwrap_or(opts.compact_at),
+            "--max-clients" => opts.max_clients = num(&v).map(|x| x.max(1) as usize).unwrap_or(opts.max_clients),
+            "--password-file" => match std::fs::read_to_string(&v) {
+                Ok(p) if !p.trim().is_empty() => opts.password = Some(p.trim().to_string()),
+                Ok(_) => {
+                    eprintln!("the password file {v} is empty");
+                    return 2;
+                }
+                Err(e) => {
+                    eprintln!("cannot read the password file {v}: {e}");
+                    return 2;
+                }
+            },
             o => {
                 eprintln!("unknown option {o}");
                 return 2;
@@ -381,8 +413,17 @@ fn serve_cmd(a: &[String]) -> i32 {
         }
         i += 2;
     }
-    if host != "127.0.0.1" && host != "localhost" {
-        eprintln!("warning: there is no sign-in yet; anyone who can reach {host} can read and change the data");
+    opts.local_only = strata::server::is_loopback(&host);
+    if !opts.local_only && opts.password.is_none() {
+        if !insecure {
+            eprintln!("refusing to listen on {host} without a password: anyone who can reach it could read and change the data.\n\
+                       Set STRATA_PASSWORD or --password-file, listen on 127.0.0.1, or pass --insecure-no-password on a trusted network.");
+            return 2;
+        }
+        eprintln!("warning: no password; anyone who can reach {host} can read and change the data");
+    }
+    if opts.password.as_ref().is_some_and(|p| p.len() < 12) {
+        eprintln!("warning: the password is short; use 12 or more random characters");
     }
     let db = match strata::Db::open_with(dir, strata::Durability::Flush) {
         Ok(db) => db,
@@ -391,6 +432,9 @@ fn serve_cmd(a: &[String]) -> i32 {
             return 1;
         }
     };
+    if db.stats().recovered_torn_tail {
+        eprintln!("note: a write torn by a crash was found at the end of the log and cut off");
+    }
     let store = match strata::server::Store::new(db, cache) {
         Ok(s) => s,
         Err(e) => {
@@ -398,7 +442,20 @@ fn serve_cmd(a: &[String]) -> i32 {
             return 1;
         }
     };
-    match strata::server::serve(store, &host, port, rport) {
+    let bind = |p: u16| std::net::TcpListener::bind((host.as_str(), p));
+    let (http, resp) = match (bind(port), bind(rport)) {
+        (Ok(h), Ok(r)) => (h, r),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("cannot listen on {host}: {e}");
+            return 1;
+        }
+    };
+    println!("Creative4AI Strata {} serving {dir}", env!("CARGO_PKG_VERSION"));
+    println!("  web UI + JSON API  http://{host}:{port}/");
+    println!("  Redis protocol     {host}:{rport}   (try: redis-cli -p {rport})");
+    println!("  embedder           {}", strata::db::embedder_status());
+    println!("  sign-in            {}", if opts.password.is_some() { "password required (AUTH / Authorization: Bearer)" } else if opts.local_only { "none (localhost only)" } else { "NONE: open to the network" });
+    match strata::server::serve_on(store, http, resp, opts) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("server stopped: {e}");

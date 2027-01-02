@@ -4,7 +4,9 @@
 //! neighbour-selection heuristic that keeps links spread out.
 //!
 //! Deletes and updates mark the old node deleted; it still routes searches but is never
-//! returned. The graph lives in RAM and is rebuilt when the database opens.
+//! returned. `rebuilt` makes a fresh graph without them (the database does this when deleted
+//! nodes pile up). The graph lives in RAM and is saved to disk with a label that says which
+//! index it belongs to, so the next open loads it instead of rebuilding.
 
 use std::cmp::Ordering;
 use std::cell::RefCell;
@@ -47,6 +49,10 @@ pub struct Hnsw {
     deleted: usize,
     /// The database seq this graph already includes (changes up to it are skipped on replay).
     pub upto_seq: u64,
+    /// Which index this graph belongs to (saved with it and checked on load).
+    pub label: String,
+    /// Changed since it was last saved or loaded.
+    pub dirty: bool,
     /// Visit marks for searches: node -> stamp of the search that last saw it.
     visited: RefCell<(Vec<u32>, u32)>,
 }
@@ -93,8 +99,32 @@ impl Hnsw {
             rng: 0x9E37_79B9_7F4A_7C15,
             deleted: 0,
             upto_seq: 0,
+            label: String::new(),
+            dirty: false,
             visited: RefCell::new((Vec::new(), 0)),
         }
+    }
+
+    /// Ids of the live (not deleted) vectors.
+    pub fn ids(&self) -> impl Iterator<Item = u64> + '_ {
+        self.by_id.keys().copied()
+    }
+
+    /// Nodes kept only for routing (deleted or replaced vectors).
+    pub fn deleted(&self) -> usize {
+        self.deleted
+    }
+
+    /// A fresh graph with the same live vectors and settings, without deleted nodes.
+    pub fn rebuilt(&self) -> Hnsw {
+        let mut h = Hnsw::new(self.m, self.ef_construction);
+        h.label = self.label.clone();
+        h.upto_seq = self.upto_seq;
+        for n in self.nodes.iter().filter(|n| !n.deleted) {
+            h.insert(n.id, &n.vec);
+        }
+        h.dirty = true;
+        h
     }
 
     pub fn len(&self) -> usize {
@@ -120,6 +150,7 @@ impl Hnsw {
         if let Some(n) = self.by_id.remove(&id) {
             self.nodes[n as usize].deleted = true;
             self.deleted += 1;
+            self.dirty = true;
         }
     }
 
@@ -133,6 +164,7 @@ impl Hnsw {
             return;
         }
         let Some(v) = normalize(v) else { return };
+        self.dirty = true;
         let level = ((-self.rand().ln()) * self.ml).floor() as usize;
         let level = level.min(16);
         let idx = self.nodes.len() as u32;
@@ -317,7 +349,7 @@ impl Hnsw {
     }
 }
 
-const MAGIC: &[u8; 8] = b"STRHNSW1";
+const MAGIC: &[u8; 8] = b"STRHNSW2";
 
 struct Rd<'a>(&'a [u8], usize);
 impl Rd<'_> {
@@ -337,8 +369,10 @@ impl Rd<'_> {
 impl Hnsw {
     /// Serialize the whole graph, with a CRC-32 at the end.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut b = Vec::with_capacity(self.nodes.len() * (self.dim * 4 + 200) + 64);
+        let mut b = Vec::with_capacity(self.nodes.len() * (self.dim * 4 + 200) + 64 + self.label.len());
         b.extend_from_slice(MAGIC);
+        b.extend_from_slice(&(self.label.len() as u32).to_le_bytes());
+        b.extend_from_slice(self.label.as_bytes());
         for x in [self.dim, self.m, self.ef_construction, self.top, self.deleted, self.nodes.len()] {
             b.extend_from_slice(&(x as u64).to_le_bytes());
         }
@@ -374,10 +408,16 @@ impl Hnsw {
             return None;
         }
         let mut r = Rd(body, 8);
+        let ll = r.u32()? as usize;
+        let label = String::from_utf8(r.take(ll)?.to_vec()).ok()?;
         let (dim, m, efc, top, deleted, count) =
             (r.u64()? as usize, r.u64()? as usize, r.u64()? as usize, r.u64()? as usize, r.u64()? as usize, r.u64()? as usize);
         let entry = r.u64()?;
+        if m < 4 || m > 1024 || dim > 1 << 20 || count > body.len() {
+            return None;
+        }
         let mut h = Hnsw::new(m, efc);
+        h.label = label;
         h.dim = dim;
         h.top = top;
         h.deleted = deleted;
@@ -456,10 +496,15 @@ mod tests {
         }
         h.remove(3);
         h.upto_seq = 77;
+        h.label = "text\0notes\0body".into();
         let b = h.to_bytes();
         let g = Hnsw::from_bytes(&b).unwrap();
         assert_eq!(g.len(), 199);
         assert_eq!(g.upto_seq, 77);
+        assert_eq!(g.label, h.label);
+        let r = g.rebuilt();
+        assert_eq!((r.len(), r.deleted()), (199, 0));
+        assert_eq!(r.search(&[0.3, 0.9, 0.5], 1, 50, &|_| true)[0].0, h.search(&[0.3, 0.9, 0.5], 1, 50, &|_| true)[0].0);
         let q = [0.3, 0.9, 0.5];
         assert_eq!(h.search(&q, 5, 50, &|_| true), g.search(&q, 5, 50, &|_| true));
         let mut bad = b.clone();

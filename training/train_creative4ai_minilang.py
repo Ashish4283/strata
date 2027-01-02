@@ -30,7 +30,8 @@ CFG = dict(vocab=16000, hidden=256, layers=4, heads=4, intermediate=1024, max_to
 
 # ------------------------------------------------------------------ tokenizer (mirrors src/model.rs exactly)
 FROM = "àáâãäåāăąçćĉċčďđèéêëēĕėęěĝğġģĥħìíîïĩīĭįıĵķĺļľŀłñńņňòóôõöøōŏőŕŗřśŝşšţťŧùúûüũūŭůűųŵýÿŷźżž"
-TO = "aaaaaaaaaccccccddeeeeeeeeegggghhiiiiiiiiijklllllnnnnoooooooooorrrssssttuuuuuuuuuuuwyyyzzz"
+TO = "aaaaaaaaacccccddeeeeeeeeegggghhiiiiiiiiijklllllnnnnooooooooorrrsssstttuuuuuuuuuuwyyyzzz"
+assert len(FROM) == len(TO), "accent table: every letter in FROM needs exactly one letter in TO"
 FOLD = dict(zip(FROM, TO))
 RUST_WS = set("\t\n\x0b\x0c\r\x85")
 
@@ -229,7 +230,7 @@ def load_nli():
     triples = []
     for a, d in by_anchor.items():
         if d["entailment"] and d["contradiction"]:
-            for p in d["entailment"]:
+            for p in sorted(d["entailment"]):
                 triples.append((a, p, random.choice(sorted(d["contradiction"]))))
     sentences = sorted({r["sentence1"] for r in train} | {r["sentence2"] for r in train})
     return sentences, triples
@@ -283,7 +284,10 @@ def main():
     if args.quick:
         sentences, triples, se = sentences[:20000], triples[:20000], se[:20000]
     print(f"pairs: {len(gooaq)} GooAQ question/answer, {len(se)} Stack Exchange duplicates", flush=True)
-    # Language pre-training sees every kind of text the model will meet.
+    # Language pre-training sees every kind of text the model will meet. load_nli returns the
+    # sentences sorted (for a repeatable order), so shuffle before cutting: a plain slice would
+    # keep only sentences starting with "A".
+    random.shuffle(sentences)
     sentences = sentences[: 400_000 if not args.quick else 20000] + [x for p in gooaq[:300_000] for x in p] + [x for p in se for x in p]
     print(f"{len(sentences)} sentences, {len(triples)} training triples, device {dev}", flush=True)
 
@@ -365,7 +369,8 @@ def main():
         print(f"epoch {ep}: STS-B dev {s:.1f}", flush=True)
         if s > best:
             best, best_state = s, {k: v.detach().clone() for k, v in model.state_dict().items()}
-    model.load_state_dict(best_state)
+    if best_state is not None:  # --nli-epochs 0 keeps the pre-trained weights
+        model.load_state_dict(best_state)
     test = sts_score(model, tok, test_sts, dev)
     print(f"FINAL STS-B test (Spearman x100): {test:.1f}   (dev best {best:.1f})", flush=True)
     # Retrieval sanity check on support-style questions (not used for training).
@@ -383,7 +388,7 @@ def main():
     model.eval().cpu()
     sd = model.state_dict()
     names = list(sd)
-    header = {"name": "creative4ai-minilang-v2", "license": "Creative4AI proprietary (trained from scratch by Creative4AI)",
+    header = {"name": "creative4ai-minilang-v3" + ("-quick" if args.quick else ""), "license": "Creative4AI proprietary (trained from scratch by Creative4AI)",
               "trained_on": "AllNLI (SNLI + MultiNLI), GooAQ, Stack Exchange duplicates; evaluated on STS-B", "sts_b_test": round(test, 2),
               "config": {**{k: CFG[k] for k in ["hidden", "layers", "heads", "intermediate", "max_tokens", "eps"]}, "max_pos": CFG["max_tokens"], "lowercase": True},
               "vocab": vocab, "tensors": [[n, list(sd[n].shape)] for n in names]}
@@ -396,7 +401,8 @@ def main():
     ref = []
     with torch.no_grad():
         for s in ["How do I change my login credentials?", "forgot password", "Café crème brûlée, naïve résumé!",
-                  "A man is playing a guitar.", "Strata is a database for AI agents. " * 40]:
+                  "Mañana el niño comerá più crème; Łódź, Škoda, ŧest", "A man is playing a guitar.",
+                  "Strata is a database for AI agents. " * 40]:
             ids = tok.encode(s)
             t = torch.tensor([ids])
             ref.append({"text": s, "ids": ids, "embedding": [round(x, 6) for x in model.embed(t, torch.ones_like(t, dtype=torch.bool))[0].tolist()]})

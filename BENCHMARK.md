@@ -1,6 +1,6 @@
 # Strata vs MariaDB vs Redis
 
-Run on 29 Dec 2026, on our production VPS: 1 CPU core and 4 GB RAM. Live projects were running at the same time (load around 1.3 before the test), so absolute numbers are noisy. All three databases were measured on the same machine, from the same Python client, with the same data. Raw numbers are in [python/bench-vps-2026-12-29.json](python/bench-vps-2026-12-29.json). The script is [python/bench_vs_mariadb_redis.py](python/bench_vs_mariadb_redis.py).
+Run on 29 Dec 2026 with Strata 0.3–0.4, on our production VPS: 1 CPU core and 4 GB RAM. Live projects were running at the same time (load around 1.3 before the test), so absolute numbers are noisy. All three databases were measured on the same machine, from the same Python client, with the same data. Raw numbers are in [python/bench-vps-2026-12-29.json](python/bench-vps-2026-12-29.json). The script is [python/bench_vs_mariadb_redis.py](python/bench_vs_mariadb_redis.py).
 
 - **Data:** 20,000 JSON documents; 10,000 vectors of 384 dimensions (the size of common text embeddings).
 - **Durability:** both databases make every commit durable. MariaDB's InnoDB flushes to disk on each commit, and Strata was opened with `durable=True`.
@@ -21,7 +21,7 @@ Run on 29 Dec 2026, on our production VPS: 1 CPU core and 4 GB RAM. Live project
 
 | | MariaDB 10.11 | Strata |
 |---|---|---|
-| Built-in vector search | none (it arrives in MariaDB 11.7) | yes |
+| Built-in vector search | none in 10.11 (MariaDB 11.7 and later have it) | yes |
 | Top-10 search | 3.08 s (load every row into Python and compare) | **7.3 ms, 100% correct** (about 420× faster) |
 | Index build | n/a | 15.8 s, saved to disk; reopening loads it instead of rebuilding |
 
@@ -36,6 +36,11 @@ Run on 29 Dec 2026, on our production VPS: 1 CPU core and 4 GB RAM. Live project
 
 Over the network, Strata's Redis port is about as fast as Redis, except that Redis is faster for pipelined batches. Used inside the agent process, Strata is about 5× faster because there is no network round trip.
 
+**Fair comparison note:** these are the versions running on our VPS (MariaDB 10.11, Redis 7.0). MariaDB 11.7+ has a
+built-in vector index, and Redis 8 includes vector search; against them the 420× vector gap would shrink to a comparison
+of two indexes. The test is also small (20k documents, one core): it says nothing about many concurrent writers or data
+far larger than RAM, where MariaDB is designed to shine.
+
 ## Features MariaDB and Redis don't have
 
 - Every past version of a document is kept and readable (`history`, `as_of`). This lets a training run be repeated exactly.
@@ -48,4 +53,4 @@ Over the network, Strata's Redis port is about as fast as Redis, except that Red
 - Redis: faster pipelined batches; clustering, pub/sub, streams and sorted sets.
 - Strata's filters on fields with no index are slower the first time, because each document is read from disk and parsed.
   Since 0.4, a cache keeps parsed documents in RAM: on the laptop the same filter went from 60 ms (cold) to 14 ms (cached). This has not been re-measured on the VPS.
-- Strata has no sign-in yet.
+- Strata has one shared password (since 0.6), but no users, roles or TLS.

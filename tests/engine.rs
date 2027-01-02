@@ -244,3 +244,145 @@ fn text_search_keyword_semantic_hybrid() {
     assert_eq!(r.iter().map(|x| x.0).collect::<Vec<_>>(), vec![3]);
     assert!(db.search("kb", "body", "password", 5, SearchMode::Keyword, None, &[]).unwrap().is_empty());
 }
+
+fn graph_files(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "hnsw")).collect();
+    v.sort();
+    v
+}
+
+fn point(i: usize) -> Value {
+    let a = i as f64 * 0.15;
+    j(&format!(r#"{{"e":[{},{},0.5]}}"#, a.cos(), a.sin()))
+}
+
+#[test]
+fn an_older_graph_file_is_caught_up_from_the_log() {
+    let d = tmp("graph-behind");
+    {
+        let mut db = Db::open(&d).unwrap();
+        db.create_vector_index("v", "e").unwrap();
+        for i in 0..40 {
+            db.insert("v", point(i)).unwrap();
+        }
+        db.save_vector_indexes().unwrap();
+    }
+    let old: Vec<(PathBuf, Vec<u8>)> = graph_files(&d).into_iter().map(|p| (p.clone(), std::fs::read(&p).unwrap())).collect();
+    assert_eq!(old.len(), 1);
+    {
+        let mut db = Db::open(&d).unwrap();
+        assert_eq!(db.insert("v", j(r#"{"e":[0,0,-1]}"#)).unwrap(), 40);
+        db.delete("v", 0).unwrap();
+    }
+    for (p, b) in &old {
+        std::fs::write(p, b).unwrap(); // as if the process died before saving the graph again
+    }
+    let db = Db::open(&d).unwrap();
+    assert_eq!(db.nearest("v", "e", &[0.0, 0.0, -1.0], 1, &[]).unwrap()[0].0, 40);
+    assert!(db.nearest("v", "e", &[1.0, 0.0, 0.5], 40, &[]).unwrap().iter().all(|h| h.0 != 0));
+}
+
+#[test]
+fn a_graph_file_from_before_compaction_is_not_trusted() {
+    let d = tmp("graph-stale");
+    {
+        let mut db = Db::open(&d).unwrap();
+        db.create_vector_index("v", "e").unwrap();
+        for i in 0..40 {
+            db.insert("v", point(i)).unwrap();
+        }
+        db.save_vector_indexes().unwrap();
+    }
+    let old: Vec<(PathBuf, Vec<u8>)> = graph_files(&d).into_iter().map(|p| (p.clone(), std::fs::read(&p).unwrap())).collect();
+    {
+        let mut db = Db::open(&d).unwrap();
+        db.insert("v", j(r#"{"e":[0,0,-1]}"#)).unwrap();
+        for id in 0..3 {
+            db.delete("v", id).unwrap(); // the three nearest to (1, 0)
+        }
+        db.compact().unwrap(); // the snapshot now holds the result; the log no longer has the deletes
+    }
+    for (p, b) in &old {
+        std::fs::write(p, b).unwrap();
+    }
+    let db = Db::open(&d).unwrap();
+    assert_eq!(db.nearest("v", "e", &[0.0, 0.0, -1.0], 1, &[]).unwrap()[0].0, 40, "the old graph must be rebuilt, not used");
+    // A trusted old graph would still hold the deleted documents and fill the top 3 with them.
+    let near = db.nearest("v", "e", &[1.0, 0.0, 0.5], 3, &[]).unwrap();
+    assert_eq!(near.len(), 3, "{near:?}");
+    assert!(near.iter().all(|h| h.0 >= 3));
+}
+
+#[test]
+fn asking_for_an_index_again_changes_nothing() {
+    let d = tmp("index-twice");
+    let mut db = Db::open(&d).unwrap();
+    db.create_text_index("notes", "text").unwrap();
+    db.create_vector_index("v", "e").unwrap();
+    db.insert("notes", j(r#"{"text":"refunds take five business days"}"#)).unwrap();
+    db.insert("notes", j(r#"{"text":"the password reset link was sent"}"#)).unwrap();
+    db.insert("v", point(1)).unwrap();
+    let (vectors, seq) = (db.text_index_vectors("notes", "text"), db.seq());
+    db.create_text_index("notes", "text").unwrap();
+    db.create_vector_index("v", "e").unwrap();
+    assert_eq!((db.text_index_vectors("notes", "text"), db.seq()), (vectors, seq), "nothing logged, nothing rebuilt");
+    drop(db);
+    let db = Db::open(&d).unwrap();
+    assert_eq!(db.text_index_vectors("notes", "text"), vectors);
+    let r = db.search("notes", "text", "refund", 1, strata::SearchMode::Keyword, None, &[]).unwrap();
+    assert_eq!(r[0].0, 0);
+}
+
+#[test]
+fn a_refused_write_uses_up_no_ids_or_sequence_numbers() {
+    let d = tmp("refused");
+    let mut db = Db::open(&d).unwrap();
+    db.insert("t", j(r#"{"a":1}"#)).unwrap();
+    let seq = db.seq();
+    assert!(db.insert_many("t", vec![j(r#"{"a":2}"#), j("[1,2]")]).is_err(), "an array is not a document");
+    let huge = Value::Str("x".repeat(strata::db::MAX_DOC_BYTES + 1));
+    assert!(db.insert("t", Value::Obj(vec![("big".into(), huge)])).is_err());
+    assert_eq!(db.seq(), seq);
+    assert_eq!(db.stats().documents, 1);
+    assert_eq!(db.insert("t", j(r#"{"a":3}"#)).unwrap(), 1);
+    assert_eq!(db.seq(), seq + 1);
+    drop(db);
+    let db = Db::open(&d).unwrap();
+    assert_eq!(db.seq(), seq + 1);
+    assert_eq!(db.get("t", 1).unwrap(), Some(j(r#"{"a":3}"#)));
+}
+
+#[test]
+fn long_texts_are_searched_to_the_end() {
+    if strata::db::builtin_model().is_none() {
+        eprintln!("skipped: the Creative4AI MiniLang model file is not installed");
+        return;
+    }
+    let d = tmp("windows");
+    let mut db = Db::open(&d).unwrap();
+    db.create_text_index("docs", "text").unwrap();
+    let filler = "The committee reviewed the quarterly budget and approved the minutes of the previous meeting. ".repeat(40);
+    let long = format!("{filler}Finally, the tenant may terminate the lease early by giving thirty days written notice to the landlord.");
+    let id = db.insert("docs", Value::Obj(vec![("text".into(), Value::Str(long))])).unwrap();
+    db.insert("docs", j(r#"{"text":"The cafeteria menu changes every Monday."}"#)).unwrap();
+    db.insert("docs", j(r#"{"text":"Server backups run every night at 2 am."}"#)).unwrap();
+    assert!(db.text_index_vectors("docs", "text").unwrap() > 5, "a long text gets one vector per window");
+    let r = db.search("docs", "text", "how can a renter end the rental agreement early", 1, strata::SearchMode::Semantic, None, &[]).unwrap();
+    assert_eq!(r.first().map(|x| x.0), Some(id), "{r:?}");
+}
+
+#[test]
+fn a_filtered_text_search_finds_a_rare_match() {
+    let d = tmp("rare");
+    let mut db = Db::open(&d).unwrap();
+    db.create_text_index("notes", "text").unwrap();
+    let mut docs: Vec<Value> = (0..1500).map(|i| j(&format!(r#"{{"text":"refund request number {i}","user":"common"}}"#))).collect();
+    // The one match for the filter ranks last for "refund": its text is long and says it once.
+    docs.push(j(r#"{"text":"a long note about many other things, shipping, invoices, addresses, and one refund","user":"rare"}"#));
+    db.insert_many("notes", docs).unwrap();
+    let rare = [Filter::new("user", Op::Eq, Value::Str("rare".into()))];
+    for mode in [strata::SearchMode::Keyword, strata::SearchMode::Hybrid] {
+        let r = db.search("notes", "text", "refund", 1, mode, None, &rare).unwrap();
+        assert_eq!(r.first().map(|x| x.0), Some(1500), "{mode:?}");
+    }
+}
